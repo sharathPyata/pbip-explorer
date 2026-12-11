@@ -460,6 +460,8 @@ body {
 .source-type-badge.dataverse { background: var(--purple-light); color: var(--purple); }
 .source-type-badge.api { background: #ffe5cc; color: var(--orange); }
 .source-type-badge.analysis-services { background: var(--yellow-badge); color: var(--yellow-text); }
+.visual-calc { font-family: var(--mono); font-size: 11px; color: var(--text-2); margin-top: 2px; white-space: pre-wrap; }
+.visual-calc-name { color: var(--purple); font-weight: 600; }
 .source-type-badge.other { background: #e9ecef; color: #495057; }
 .source-name { font-size: 15px; font-weight: 600; }
 .source-server { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
@@ -2964,8 +2966,11 @@ function parseReport(text) {
       const alias = {}, selected = {};
       for (const f of (query.From || [])) if (f && f.Name && f.Entity) alias[f.Name] = f.Entity;
       for (const sel of (query.Select || [])) if (sel && sel.Name) selected[sel.Name] = sel;
+      const calcs = [];
       for (const role of Object.keys(projections)) {
         for (const p of projections[role] || []) {
+          const vc = visualCalcOf(selected[p.queryRef], p.queryRef);
+          if (vc) { calcs.push({ role, ...vc }); continue; }
           if (p.queryRef) fields.push({ role, ref: projectionRef(p.queryRef, projectionFieldRef(selected[p.queryRef], alias)) });
         }
       }
@@ -2981,7 +2986,9 @@ function parseReport(text) {
       const tabOrder = layoutPos.tabOrder ?? null;
       const { title, titleExpr } = readVisualTitle((singleVisual.vcObjects || {}).title);
       visuals.push({
-        type, fields, x, y, z, width, height, tabOrder,
+        type, fields, calcs, x, y, z, width, height, tabOrder,
+        // A legacy visual keeps its phone layout as a second layout, id 1, beside the page's (id 0).
+        mobile: (cfg.layouts || []).some(l => l && l.id === 1),
         id: cfg.name || '',   // what bookmarks call the visual (targetVisualNames, visualContainers)
         isHidden: ((singleVisual.display || {}).mode || '') === 'hidden',
         parentGroup: cfg.parentGroupName || '',
@@ -3000,6 +3007,7 @@ function parseReport(text) {
       hidden: sectionCfg.visibility === 1,
       kind: sectionCfg.type === 1 ? 'Tooltip' : sectionCfg.type === 2 ? 'Drillthrough' : '',
       visuals, groups,
+      mobileVisuals: visuals.filter(v => v.mobile).length,
     };
   });
 }
@@ -3081,7 +3089,8 @@ async function parsePbirReport(byPath, pagesRoot) {
       k.startsWith(visualPrefix) && k.endsWith('/visual.json'));
     const visualTexts = await Promise.all(visualKeys.map(vk => byPath[vk].text().catch(() => null)));
     const visuals = [], groups = [];
-    for (const t of visualTexts) {
+    for (let vi = 0; vi < visualTexts.length; vi++) {
+      const t = visualTexts[vi];
       if (t == null) continue;
       try {
         const vJson = JSON.parse(t);
@@ -3092,6 +3101,8 @@ async function parsePbirReport(byPath, pagesRoot) {
             isHidden: !!vJson.isHidden, parentGroup: vJson.parentGroupName || '' });
         } else {
           const v = parsePbirVisual(vJson), vis = vJson.visual || {};
+          // mobile.json beside visual.json places the visual on the page's phone layout.
+          v.mobile = !!byPath[visualKeys[vi].replace(/visual\.json$/, 'mobile.json')];
           visuals.push(v);
           visualSites(site, { ...where, label: visualLabel(v).text || v.type }, v, visualRefs,
             vJson.filterConfig, [vis.objects, vis.visualContainerObjects], vis.query && vis.query.sortDefinition);
@@ -3110,6 +3121,7 @@ async function parsePbirReport(byPath, pagesRoot) {
       hidden: pageJson.visibility === 'HiddenInViewMode',
       kind: pageJson.type || '',
       visuals, groups,
+      mobileVisuals: visuals.filter(v => v.mobile).length,
     });
   }));
   // Restore the intended page order, then drop the temporary sort key
@@ -3129,7 +3141,7 @@ async function parsePbirReport(byPath, pagesRoot) {
     (k.startsWith(`${definitionRoot}/bookmarks/`) && k.endsWith('.json')));
   const extraTexts = await Promise.all(extraKeys.map(k => byPath[k].text().catch(() => null)));
   const reportMeasures = [], bookmarks = [];
-  let bookmarksMeta = null;
+  let bookmarksMeta = null, reportJson = null;
   const pageTitle = new Map(pages.map(p => [p.name, p.displayName]));
   for (let i = 0; i < extraKeys.length; i++) {
     if (extraTexts[i] == null) continue;
@@ -3144,6 +3156,7 @@ async function parsePbirReport(byPath, pagesRoot) {
       }
     } else if (extraKeys[i].endsWith('/bookmarks/bookmarks.json')) bookmarksMeta = j;
     else if (extraKeys[i] === `${definitionRoot}/report.json`) {
+      reportJson = j;
       const reportFilters = reportRefsOf(j.filterConfig);
       site('filter', { page: '', pageName: '', label: 'report filter', detail: '' }, reportFilters);
       site('format', { page: '', pageName: '', label: 'report settings', detail: '' }, setMinus(fileRefs, reportFilters));
@@ -3185,7 +3198,8 @@ async function parsePbirReport(byPath, pagesRoot) {
   for (const b of bookmarks) if (folderOf[b.id]) b.folder = folderOf[b.id];
   const rank = (b) => { const i = order.indexOf(b.id); return i < 0 ? 1e9 : i; };
   bookmarks.sort((a, b) => rank(a) - rank(b));
-  return { pages, references, fieldRefs, reportMeasures, bookmarks, sites };
+  const settings = await readReportSettings(byPath, definitionRoot.replace(/\/definition$/, ''), reportJson);
+  return { pages, references, fieldRefs, reportMeasures, bookmarks, sites, settings };
 }
 
 /* The references in a part of a report file — a filterConfig, a visual's formatting — as a Set of
@@ -3228,9 +3242,12 @@ function parsePbirVisual(vJson) {
   // Field bindings: visual.query.queryState.[roleName].projections[] — field, and its queryRef
   const fields = [];
   const queryState = (visual.query && visual.query.queryState) || {};
+  const calcs = [];
   for (const role of Object.keys(queryState)) {
     const projections = (queryState[role] && queryState[role].projections) || [];
     for (const p of projections) {
+      const vc = visualCalcOf(p.field, p.nativeQueryRef || p.displayName);
+      if (vc) { calcs.push({ role, ...vc }); continue; }
       const ref = projectionRef(p.queryRef, projectionFieldRef(p.field)) || p.nativeQueryRef || pbirFieldToRef(p.field);
       // name: what the visual calls the field (a rename, else e.g. "Sum of Quantity"), used by
       // the auto label the way Power BI's default title uses it.
@@ -3240,13 +3257,23 @@ function parsePbirVisual(vJson) {
 
   const { title, titleExpr } = readVisualTitle((visual.visualContainerObjects || {}).title);
   return {
-    type, fields, x, y, z, width, height, tabOrder,
+    type, fields, calcs, x, y, z, width, height, tabOrder, mobile: false,
     id: (vJson && vJson.name) || '',   // what bookmarks call the visual
     isHidden: !!(vJson && vJson.isHidden),
     parentGroup: (vJson && vJson.parentGroupName) || '',
     title, titleExpr,
     text: type === 'textbox' ? readTextboxText(visual.objects) : '',
   };
+}
+
+/* A visual calculation (GA May 2026): a projection whose field is
+   { NativeVisualCalculation: { Language: "dax", Expression, Name } }, with queryRef "select" and
+   the calculation's name as nativeQueryRef. Its DAX names the visual's own fields by their names
+   in the visual ([Sum of Sales]), not model objects, so it adds nothing to usage. null for a field. */
+function visualCalcOf(field, fallbackName) {
+  const n = field && typeof field === 'object' && field.NativeVisualCalculation;
+  if (!n) return null;
+  return { name: n.Name || fallbackName || 'Visual calculation', dax: String(n.Expression || '').trim(), language: n.Language || 'dax' };
 }
 
 /* Fallback: derive a "Entity.Property" string from a QueryExpressionContainer when the
@@ -4220,7 +4247,7 @@ function parseLegacyReportMeasures(reportText) {
 async function parseReportFolder(byPath, report) {
   if (report.pagesRoot) {
     const r = await parsePbirReport(byPath, report.pagesRoot);
-    return { pages: r.pages, references: r.references, fieldRefs: r.fieldRefs, reportMeasures: r.reportMeasures || [], bookmarks: r.bookmarks || [], sites: r.sites || [] };
+    return { pages: r.pages, references: r.references, fieldRefs: r.fieldRefs, reportMeasures: r.reportMeasures || [], bookmarks: r.bookmarks || [], sites: r.sites || [], settings: r.settings || null };
   }
   if (report.legacyKey) {
     const text = await byPath[report.legacyKey].text();
@@ -4234,9 +4261,49 @@ async function parseReportFolder(byPath, report) {
       for (const r of [...columns, ...measures]) references.add(r);
     }
     const pages = parseReport(text);
-    return { pages, references, fieldRefs, reportMeasures, bookmarks: parseLegacyBookmarks(text), sites: legacyReportSites(text, pages, fileRefs) };
+    let json = null;
+    try { json = JSON.parse(text); } catch (e) {}
+    const settings = await readReportSettings(byPath, report.root, json);
+    return { pages, references, fieldRefs, reportMeasures, bookmarks: parseLegacyBookmarks(text), sites: legacyReportSites(text, pages, fileRefs), settings };
   }
   return { pages: [], references: new Set(), fieldRefs: new Set(), reportMeasures: [], bookmarks: [], sites: [] };
+}
+
+/* A report's theme and custom visuals, from its report.json — PBIR's definition/report.json, or a
+   legacy report.json, which keeps some of them inside its `config` string:
+     themeCollection.baseTheme / customTheme  { name, type } — the custom theme's file is
+       StaticResources/RegisteredResources/<name>; its own "name" and "dataColors" are shown
+     publicCustomVisuals                      AppSource visuals the report uses, by visual type
+     organizationCustomVisuals                the organisation's, by name or { name, path }
+     CustomVisuals/<type>/                    private visuals imported from a .pbiviz file
+   Returns { baseTheme, customTheme: { file, name, colors } | null, customVisuals: [{ type, kind }] }. */
+async function readReportSettings(byPath, reportRoot, reportJson) {
+  const root = reportJson && typeof reportJson === 'object' ? reportJson : {};
+  let cfg = {};
+  try { cfg = typeof root.config === 'string' ? JSON.parse(root.config) : (root.config || {}); } catch (e) {}
+  const pick = k => root[k] !== undefined ? root[k] : cfg[k];
+  const tc = pick('themeCollection') || {};
+  const baseTheme = (tc.baseTheme && tc.baseTheme.name) || '';
+  let customTheme = null;
+  if (tc.customTheme && tc.customTheme.name) {
+    const file = String(tc.customTheme.name);
+    customTheme = { file, name: '', colors: [] };
+    const key = Object.keys(byPath).find(k => k.startsWith(`${reportRoot}/StaticResources/`) && k.endsWith(`/${file}`));
+    if (key) {
+      try {
+        const theme = JSON.parse(await byPath[key].text());
+        customTheme.name = typeof theme.name === 'string' ? theme.name : '';
+        customTheme.colors = (Array.isArray(theme.dataColors) ? theme.dataColors : []).filter(c => typeof c === 'string').slice(0, 12);
+      } catch (e) {}
+    }
+  }
+  const customVisuals = [];
+  const add = (type, kind) => { if (type && !customVisuals.some(v => v.type === type)) customVisuals.push({ type, kind }); };
+  for (const v of [].concat(pick('publicCustomVisuals') || [])) add(typeof v === 'string' ? v : v && (v.name || v.guid), 'AppSource');
+  for (const v of [].concat(pick('organizationCustomVisuals') || [])) add(typeof v === 'string' ? v : v && (v.name || v.path), 'organisational');
+  const cvRe = new RegExp(`^${escRe(reportRoot)}/CustomVisuals/([^/]+)/`);
+  for (const k of Object.keys(byPath)) { const m = k.match(cvRe); if (m) add(m[1], 'private'); }
+  return { baseTheme, customTheme, customVisuals };
 }
 
 /* Where the references in a legacy report.json sit — the places parsePbirReport records from PBIR's
@@ -4298,7 +4365,8 @@ async function loadReportOnly(byPath, report) {
       tables: [], expressions: {}, relationships: [], sources: [], modelAnnotations: {}, functions: [], roles: [], perspectives: [],
     });
     const res = await parseReportFolder(byPath, report);
-    Object.assign(App.state, { pages: res.pages, reportReferences: res.references, reportFieldRefs: res.fieldRefs, reportSites: res.sites || [], reportMeasures: res.reportMeasures, bookmarks: res.bookmarks, pageBookmark: {} });
+    Object.assign(App.state, { pages: res.pages, reportReferences: res.references, reportFieldRefs: res.fieldRefs, reportSites: res.sites || [], reportMeasures: res.reportMeasures, bookmarks: res.bookmarks, pageBookmark: {},
+      reportSettings: res.settings ? [{ report: report.name, ...res.settings }] : [] });
     buildUsageIndex();
     App.els.emptyState.classList.add('hidden');
     App.els.projectName.textContent = report.name;
@@ -4484,6 +4552,7 @@ async function loadProject(byPath, project) {
   App.state.reportSites = parsed.flatMap(res => res.sites || []);
   App.state.reportMeasures = parsed.flatMap(res => res.reportMeasures);
   App.state.bookmarks = parsed.flatMap(res => res.bookmarks);
+  App.state.reportSettings = parsed.map((res, i) => res.settings && { report: reports[i].name, ...res.settings }).filter(Boolean);
   App.state.pageBookmark = {};
   App.state.usageOpen = new Set();
 
@@ -4629,6 +4698,30 @@ function modelMissingHtml(what, tail) {
 }
 
 /* Overview of a report-only project: the connection, then what the report itself holds. */
+/* The Overview lines for each report's theme, custom visuals, phone layouts and visual
+   calculations — nothing when a report has none of them. */
+function reportSettingsMeta() {
+  const out = [], s = App.state, many = (s.reportSettings || []).length > 1;
+  for (const rs of (s.reportSettings || [])) {
+    const of = many ? ` (${esc(rs.report)})` : '';
+    if (rs.customTheme) {
+      const ct = rs.customTheme;
+      const swatches = ct.colors.map(col => /^#[0-9a-f]{3,8}$/i.test(col)
+        ? `<span title="${esc(col)}" style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${col};margin-left:2px;vertical-align:middle"></span>` : '').join('');
+      out.push(`<span><strong>Theme${of}:</strong> ${esc(ct.name || ct.file)} <span style="color:var(--text-3)">(custom${rs.baseTheme ? `, on ${esc(rs.baseTheme)}` : ''})</span>${swatches}</span>`);
+    } else if (rs.baseTheme) out.push(`<span><strong>Theme${of}:</strong> ${esc(rs.baseTheme)} <span style="color:var(--text-3)">(built-in)</span></span>`);
+    if (rs.customVisuals.length) out.push(`<span><strong>Custom visuals${of} (${rs.customVisuals.length}):</strong> ${rs.customVisuals.map(v => `${esc(v.type)} <span style="color:var(--text-3)">(${esc(v.kind)})</span>`).join(', ')}</span>`);
+  }
+  const mobilePages = (s.pages || []).filter(p => p.mobileVisuals);
+  if (mobilePages.length) out.push(`<span><strong>Mobile layout:</strong> ${mobilePages.length} of ${s.pages.length} page${s.pages.length === 1 ? '' : 's'} — ${esc(mobilePages.map(p => p.displayName).join(', '))}</span>`);
+  const calcVisuals = (s.pages || []).flatMap(p => p.visuals.filter(v => (v.calcs || []).length));
+  if (calcVisuals.length) {
+    const n = calcVisuals.reduce((k, v) => k + v.calcs.length, 0);
+    out.push(`<span><strong>Visual calculations:</strong> ${n} in ${calcVisuals.length} visual${calcVisuals.length === 1 ? '' : 's'} — shown in the Pages tab</span>`);
+  }
+  return out;
+}
+
 function renderReportOnlyOverview(c) {
   const s = App.state, cn = s.connection || {};
   const visuals = s.pages.reduce((n, p) => n + p.visuals.length, 0);
@@ -4646,6 +4739,7 @@ function renderReportOnlyOverview(c) {
     <div class="section-title">Semantic model</div>
     <div class="card"><div class="card-body" style="display:flex;flex-direction:column;gap:6px">
       ${rows.filter(([, v]) => v).map(([k, v]) => `<span><strong>${k}:</strong> ${esc(v)}</span>`).join('')}
+      ${reportSettingsMeta().join('')}
       <span style="color:var(--text-3);font-size:12px">A report-only project: the model's tables, measures and relationships aren't here, so the model tabs are empty and <strong>Fields used</strong> stands in for Unused.</span>
     </div></div>`;
   c.querySelectorAll('.tile[data-goto]').forEach(el => { el.style.cursor = 'pointer'; el.onclick = () => switchView(el.dataset.goto); });
@@ -4693,6 +4787,7 @@ function renderOverview() {
   if (perspectives.length) meta.push(`<span><strong>Perspectives (${perspectives.length}):</strong> ${perspectives.map(p =>
     `${esc(p.name)} <span style="color:var(--text-3)">(${(p.members || []).length} field${(p.members || []).length === 1 ? '' : 's'})</span>`).join(', ')}</span>`);
   if (functions.length) meta.push(`<span><strong>DAX functions (${functions.length}):</strong> ${esc(upTo(functions.map(f => f.name), 8))} — listed in the Measures tab</span>`);
+  meta.push(...reportSettingsMeta());
 
   const sourcesHtml = sources.map(s => {
     const type = s.type;
@@ -5831,9 +5926,9 @@ function renderPages() {
 /* True iff any of the visual's field bindings contain the search term (case-insensitive substring). */
 function visualMatchesSearch(v, search) {
   if (!search) return true;
-  if (!v.fields || !v.fields.length) return false;
   const lower = search.toLowerCase();
-  return v.fields.some(f => (f.ref || '').toLowerCase().includes(lower));
+  return (v.fields || []).some(f => (f.ref || '').toLowerCase().includes(lower))
+    || (v.calcs || []).some(c => `${c.name} ${c.dax}`.toLowerCase().includes(lower));
 }
 
 /* HTML-escape `text` and wrap each case-insensitive occurrence of `search` in <mark>.
@@ -5847,6 +5942,7 @@ function highlightSearchMatches(text, search) {
 /* Hidden / drillthrough / tooltip pills for a page — the rail and both detail views. */
 function pageFlagsHtml(p) {
   return (p.hidden ? '<span class="usage-pill" title="Hidden in view mode">hidden</span>' : '')
+    + (p.mobileVisuals ? `<span class="usage-pill shown" title="${p.mobileVisuals} visual${p.mobileVisuals === 1 ? '' : 's'} placed on the phone layout">mobile layout</span>` : '')
     + (p.kind ? `<span class="usage-pill structural" title="${p.kind === 'Tooltip' ? 'Tooltip page' : 'Drillthrough page'}">${esc(p.kind.toLowerCase())}</span>` : '');
 }
 
@@ -5880,8 +5976,9 @@ function visualRowHtml(v, groupsById, search, bookmark) {
       <div style="flex:1;min-width:0">
         ${text ? `<div class="visual-label">${esc(text)}${kind !== 'title' ? `<span class="visual-label-kind">${esc(kind)}</span>` : ''}</div>` : ''}
         <div style="font-family:var(--mono);color:var(--text-2);font-size:11px">
-          ${v.fields.length ? v.fields.map(f => highlightSearchMatches(f.ref, search)).join(' · ') : '<em style="color:var(--text-3)">no field bindings</em>'}
+          ${v.fields.length ? v.fields.map(f => highlightSearchMatches(f.ref, search)).join(' · ') : (v.calcs || []).length ? '' : '<em style="color:var(--text-3)">no field bindings</em>'}
         </div>
+        ${(v.calcs || []).map(c => `<div class="visual-calc" title="Visual calculation"><span class="visual-calc-name">ƒ ${highlightSearchMatches(c.name, search)}</span> = <span class="visual-calc-dax">${highlightSearchMatches(c.dax, search)}</span></div>`).join('')}
       </div>
       ${pill}
       ${group ? `<span class="visual-group">▣ ${esc(group.name || group.id)}</span>` : ''}
@@ -6586,6 +6683,14 @@ function renderNotes() {
     </ul>
     <p>Microsoft docs: <a href="https://learn.microsoft.com/en-us/power-bi/developer/projects/projects-report" target="_blank">PBIP Report folder</a> · <a href="https://github.com/microsoft/json-schemas/tree/main/fabric/item/report/definition" target="_blank">PBIR JSON schemas</a></p>
 
+    <h3>11.3 Visual calculations, mobile layouts, theme, custom visuals</h3>
+    <ul>
+      <li><strong>Visual calculations</strong> (GA May 2026) — a projection whose field is <code>{ NativeVisualCalculation: { Language, Expression, Name } }</code> (queryRef <code>"select"</code>, nativeQueryRef the name); in a legacy report, the Select item its queryRef names. Listed under the visual in the Pages tab as <em>ƒ Name = DAX</em> (the page filter searches them), counted in the Overview, and given their own block per page in the export. Before, one showed as a field called <code>select</code>. Its DAX names the visual's own fields (<code>[Sum of Sales]</code>), not model objects, so it adds nothing to usage.</li>
+      <li><strong>Mobile layout</strong> — PBIR keeps a visual's phone placement in <code>mobile.json</code> beside its <code>visual.json</code>; a legacy visual has a second layout with <code>id: 1</code>. A page with any gets a <em>mobile layout</em> pill and a flag in the export; the Overview names those pages.</li>
+      <li><strong>Theme</strong> — <code>report.json</code>'s <code>themeCollection</code>: the built-in <code>baseTheme</code>, and a <code>customTheme</code> whose file under <code>StaticResources/RegisteredResources/</code> gives its name and data colors (shown as swatches).</li>
+      <li><strong>Custom visuals</strong> — <code>publicCustomVisuals</code> (AppSource), <code>organizationCustomVisuals</code>, and private visuals under the report's <code>CustomVisuals/</code> folder. Microsoft's docs show <code>themeCollection</code> and the <code>CustomVisuals/</code> folder; the two list properties are read as Desktop writes them.</li>
+    </ul>
+
     <h2>12. Export (Markdown) tab</h2>
     <p>Generates a single Markdown document describing the whole model + report, for pasting into an AI chat, sharing, or quick copy (e.g. grab every measure at once).</p>
     <ul>
@@ -6605,7 +6710,7 @@ function renderNotes() {
       <li><strong>Object-level security</strong> (a role's <code>metadataPermission</code> / <code>columnPermission</code>) isn't read, and a role's members aren't shown — only its model permission and row filters.</li>
       <li><strong>Translations / cultures</strong> — present in TMDL but not displayed.</li>
       <li><strong>A live connection is paired by name.</strong> A model folder with the name the connection gives is taken to be the connected model; the connection's workspace and semantic model ID can't be checked against a folder, so a same-named copy (say, a dev model) would be paired too. The Overview says when a report was paired this way.</li>
-      <li><strong>Bookmarks</strong> — a cell is what applying the bookmark does, read from the file; "—" means it leaves the visual in whatever state it's in, which PBIP can't tell you (it depends on what was clicked before). The Pages tab's preview assumes the page as saved, so it shows the saved state there instead. Filter state a bookmark captures is used for field references but not shown. <strong>Themes</strong> aren't parsed.</li>
+      <li><strong>Bookmarks</strong> — a cell is what applying the bookmark does, read from the file; "—" means it leaves the visual in whatever state it's in, which PBIP can't tell you (it depends on what was clicked before). The Pages tab's preview assumes the page as saved, so it shows the saved state there instead. Filter state a bookmark captures is used for field references but not shown. A theme's name and data colors are read, not the rest of its formatting.</li>
     </ul>
 
     <h2>14. Is it offline-safe?</h2>
@@ -7569,6 +7674,13 @@ function buildMarkdownExport(o) {
   // line per bookmark once there are more than six (a matrix that wide stops being readable).
   if (o.pages && s.pages.length) {
     push('## Report pages', '');
+    for (const rs of (s.reportSettings || [])) {
+      const of = (s.reportSettings || []).length > 1 ? ` (${rs.report})` : '';
+      if (rs.customTheme) push(`- **Theme${of}:** ${rs.customTheme.name || rs.customTheme.file} (custom${rs.baseTheme ? `, on ${rs.baseTheme}` : ''})${rs.customTheme.colors.length ? ` — data colors ${rs.customTheme.colors.join(', ')}` : ''}`);
+      else if (rs.baseTheme) push(`- **Theme${of}:** ${rs.baseTheme} (built-in)`);
+      if (rs.customVisuals.length) push(`- **Custom visuals${of}:** ${rs.customVisuals.map(v => `${v.type} (${v.kind})`).join(', ')}`);
+    }
+    if ((s.reportSettings || []).some(rs => rs.customTheme || rs.baseTheme || rs.customVisuals.length)) push('');
     const labelCell = (v) => {
       const { text, kind } = visualLabel(v);
       if (!text) return '—';
@@ -7588,7 +7700,7 @@ function buildMarkdownExport(o) {
     };
     for (const p of s.pages) {
       const dim = p.width && p.height ? ` _(${p.width}×${p.height})_` : '';
-      const flags = [p.hidden ? 'hidden' : '', (p.kind || '').toLowerCase()].filter(Boolean);
+      const flags = [p.hidden ? 'hidden' : '', (p.kind || '').toLowerCase(), p.mobileVisuals ? 'mobile layout' : ''].filter(Boolean);
       push(`### ${p.displayName || p.name}${dim}${flags.map(f => ` · ${f}`).join('')}`, '');
       push(`Page ID: \`${p.pageId || p.name}\``, '');
       const groups = p.groups || [];
@@ -7602,10 +7714,18 @@ function buildMarkdownExport(o) {
           push(`| ${idCell(g.id)} | group | ${mdCell(g.name || '—')} | ${hiddenState(g, groupsById)} | ${mdCell(groupName(g.parentGroup))} | ${n} member${n === 1 ? '' : 's'} |`);
         }
         for (const v of p.visuals) {
-          const fieldList = v.fields && v.fields.length ? v.fields.map(f => f.ref).join(', ') : '—';
+          const refs = [...(v.fields || []).map(f => f.ref), ...(v.calcs || []).map(c => `${c.name} (visual calc)`)];
+          const fieldList = refs.length ? refs.join(', ') : '—';
           push(`| ${idCell(v.id)} | ${mdCell(v.type)} | ${mdCell(labelCell(v))} | ${hiddenState(v, groupsById)} | ${mdCell(groupName(v.parentGroup))} | ${mdCell(fieldList)} |`);
         }
         push('');
+        const withCalcs = p.visuals.filter(v => (v.calcs || []).length);
+        if (withCalcs.length) {
+          push('#### Visual calculations', '');
+          for (const v of withCalcs) {
+            for (const c of v.calcs) push(`**${c.name}** _(${v.id ? `\`${v.id}\`, ` : ''}${v.type})_`, '```dax', c.dax, '```', '');
+          }
+        }
       }
 
       const bms = (s.bookmarks || []).filter(b => b.page === p.name);
