@@ -1150,6 +1150,7 @@ a.usage-page:hover { text-decoration: underline; }
 }
 .toast.error { border-color: var(--red); }
 .toast.success { border-color: var(--green); }
+.toast.warn { border-color: var(--yellow); max-width: min(720px, 90vw); }
 @keyframes toastIn { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
 </style>
 </head>
@@ -4141,7 +4142,13 @@ async function processFiles(fileList) {
     const path = f.webkitRelativePath || f._path || f.name;
     byPath[path] = f;
   }
-  const projects = await discoverProjects(byPath);
+  let projects;
+  try { projects = await discoverProjects(byPath); }
+  catch (err) {
+    hideLoading();
+    showToast('Failed to read the folder: ' + (err && err.message ? err.message : err), 'error');
+    return;
+  }
   if (!projects.length) {
     showToast('No Power BI project found — expected a semantic model folder (definition/model.tmdl, or model.bim for TMSL) or a report folder (definition.pbir).', 'error');
     return;
@@ -4557,26 +4564,49 @@ function updateCounts() {
 /* ═══════════════════════════════════════════════════════════════
    DIRECTORY DROP HANDLING
    ═══════════════════════════════════════════════════════════════ */
-async function getAllFilesFromEntry(entry, pathPrefix) {
+/* Every file under a dropped entry. The browser reports an entry it can't read — a path longer
+   than Windows allows, a file another program holds open, a folder moved away mid-drop — through
+   the error callback, never the success one, so each read here settles either way: an unreadable
+   file or folder is skipped and its path added to `walk.skipped`, instead of leaving the drop
+   waiting forever with nothing on screen. `walk.found` counts files for the loading text. */
+function entryRead(start) {
+  return new Promise(res => {
+    try { start(v => res({ ok: true, v }), () => res({ ok: false })); }
+    catch (e) { res({ ok: false }); }
+  });
+}
+async function getAllFilesFromEntry(entry, pathPrefix, walk = { found: 0, skipped: [] }) {
   const out = [];
+  const path = pathPrefix + entry.name;
   if (entry.isFile) {
-    const file = await new Promise(res => entry.file(res));
-    file._path = pathPrefix + entry.name;
-    out.push(file);
+    const r = await entryRead((ok, fail) => entry.file(ok, fail));
+    if (!r.ok) { walk.skipped.push(path); return out; }
+    r.v._path = path;
+    out.push(r.v);
+    if (++walk.found % 200 === 0) setLoadingText(`Reading folder… ${walk.found} files`);
   } else if (entry.isDirectory) {
     const reader = entry.createReader();
     let entries = [];
-    let chunk;
-    do {
-      chunk = await new Promise(res => reader.readEntries(res));
-      entries = entries.concat(chunk);
-    } while (chunk.length > 0);
+    // readEntries hands back a folder's entries in batches until one comes back empty.
+    for (;;) {
+      const r = await entryRead((ok, fail) => reader.readEntries(ok, fail));
+      if (!r.ok) { walk.skipped.push(path + '/'); break; }
+      if (!r.v.length) break;
+      entries = entries.concat(r.v);
+    }
     for (const child of entries) {
-      const subFiles = await getAllFilesFromEntry(child, pathPrefix + entry.name + '/');
-      out.push(...subFiles);
+      out.push(...await getAllFilesFromEntry(child, path + '/', walk));
     }
   }
   return out;
+}
+
+/* What was skipped while reading a dropped folder, for a toast: the count and the first path. */
+function skippedFilesText(skipped) {
+  if (!skipped.length) return '';
+  const n = skipped.length;
+  return `Couldn't read ${n} file${n === 1 ? '' : 's'} or folder${n === 1 ? '' : 's'} in the drop, so ${n === 1 ? 'it was' : 'they were'} skipped — first: ${skipped[0]}. ` +
+    'A path longer than Windows allows, or a file another program has open, does this.';
 }
 
 async function handleDrop(e) {
@@ -4584,15 +4614,19 @@ async function handleDrop(e) {
   App.els.emptyState.classList.remove('drag-over');
   const items = e.dataTransfer.items;
   const files = [];
+  const walk = { found: 0, skipped: [] };
   if (items) {
     const entries = [];
     for (let i = 0; i < items.length; i++) {
       const entry = items[i].webkitGetAsEntry ? items[i].webkitGetAsEntry() : null;
       if (entry) entries.push(entry);
     }
-    for (const entry of entries) {
-      const subFiles = await getAllFilesFromEntry(entry, '');
-      files.push(...subFiles);
+    // A big folder (hundreds of PBIR visual files, or a whole repo) takes a while to walk.
+    showLoading('Reading folder…');
+    try {
+      for (const entry of entries) files.push(...await getAllFilesFromEntry(entry, '', walk));
+    } finally {
+      hideLoading();
     }
   } else {
     for (const f of e.dataTransfer.files) {
@@ -4600,7 +4634,9 @@ async function handleDrop(e) {
       files.push(f);
     }
   }
-  if (files.length > 0) processFiles(files);
+  if (walk.skipped.length) showToast(skippedFilesText(walk.skipped), 'warn', 8000);
+  if (files.length > 0) return processFiles(files);
+  if (!walk.skipped.length) showToast('Nothing to open — drop a folder holding a Power BI project.', 'error');
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -6204,7 +6240,7 @@ function renderNotes() {
     <p><strong>Both semantic-model formats are supported.</strong> TMDL (<code>definition/*.tmdl</code>) and TMSL (<code>model.bim</code>) are auto-detected; TMSL is converted by <code>parseTmslModel()</code> into exactly the shapes the TMDL parsers emit, so sources, usage, rendering and export are format-agnostic. Verified by parsing the same model in both formats and diffing the resulting state.</p>
     <p>This is a single, self-contained HTML file. Drop it in a browser, drop a PBIP folder onto it, and it parses + renders everything in-memory. No build step, no server. One third-party library — D3 v7 — is embedded inline (used only for the relationships graph), as are the two webfonts; everything else is vanilla JS + browser APIs.</p>
     <ul>
-      <li><strong>File loading:</strong> drag-drop a folder (uses <code>DataTransferItem.webkitGetAsEntry()</code>) or click "Load PBIP Folder" (uses <code>&lt;input type="file" webkitdirectory&gt;</code>).</li>
+      <li><strong>File loading:</strong> drag-drop a folder (uses <code>DataTransferItem.webkitGetAsEntry()</code>) or click "Load PBIP Folder" (uses <code>&lt;input type="file" webkitdirectory&gt;</code>). A file or folder in a drop that the browser can't read — a path longer than Windows allows, a file another program has open — is skipped, and a warning names how many and the first one.</li>
       <li><strong>Parsing:</strong> TMDL files are line-oriented + tab-indented; parsed in pure JS via regex + indent tracking. Report JSON is parsed via <code>JSON.parse</code> with recursive walk for stringified-inside-string config blocks.</li>
       <li><strong>State:</strong> kept in <code>App.state</code> (tables, expressions, relationships, sources, pages, usage, etc.). Re-renders on tab switch or toggle change.</li>
       <li><strong>Network calls:</strong> none. Nothing is fetched at page load and no data ever leaves the browser. See the "Is it offline-safe?" note at the bottom.</li>
@@ -7250,12 +7286,17 @@ function measureItemClassFor(key) {
 function highlight(text, term) {
   return markMatches(text, term, '<span class="mark">', '</span>');
 }
-function showToast(msg, type) {
+/* A toast at the bottom of the page. One already showing — a warning about skipped files, say,
+   followed by the load's own result — pushes the new one up rather than sitting underneath it. */
+function showToast(msg, type, ms) {
   const t = document.createElement('div');
   t.className = 'toast ' + (type||'');
   t.textContent = msg;
+  const above = Array.from(document.querySelectorAll('.toast'))
+    .reduce((y, o) => Math.max(y, window.innerHeight - o.getBoundingClientRect().top), 0);
+  if (above) t.style.bottom = (above + 8) + 'px';
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => t.remove(), ms || 3500);
 }
 
 /* ═══════════════════════════════════════════════════════════════
