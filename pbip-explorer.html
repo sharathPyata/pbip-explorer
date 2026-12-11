@@ -5149,11 +5149,11 @@ function renderTableDetail() {
               return `
               <tr class="${rowClassFor(key)}">
                 <td>${esc(c.name)}${pillFor(key)}</td>
-                <td><span class="data-type ${esc(c.dataType)}">${esc(c.dataType||'—')}</span></td>
-                <td style="color:var(--text-2)">${esc(c.sourceColumn||'—')}</td>
+                <td><span class="data-type ${esc(c.dataType)}">${esc(c.dataType||'—')}</span>${Object.entries(c.settings || {}).map(([k, v]) => ` <span class="flag" title="${esc(k)}">${esc(k === 'dataCategory' ? v : `${k.replace(/Behavior$/, '')}: ${v}`)}</span>`).join('')}</td>
+                <td style="color:var(--text-2)">${esc(c.sourceColumn||'—')}${c.alternateOf ? ` <span class="flag" title="Aggregation: answers queries for the detail data">agg: ${esc(c.alternateOf.summarization || 'alternate')} of ${esc(c.alternateOf.baseColumn || c.alternateOf.baseTable || '?')}</span>` : ''}</td>
                 <td style="color:var(--text-2)">${esc(c.displayFolder||'')}</td>
                 <td style="color:var(--text-2)">${esc(c.summarizeBy||'')}</td>
-                <td>${c.isHidden?'<span class="flag hidden">hidden</span>':''}${c.sortByColumn?` <span class="flag">sort: ${esc(c.sortByColumn)}</span>`:''}${c.alternateOf ? ` <span class="flag" title="Aggregation: answers queries for the detail data">agg: ${esc(c.alternateOf.summarization || 'alternate')} of ${esc(c.alternateOf.baseColumn || c.alternateOf.baseTable || '?')}</span>` : ''}${Object.entries(c.settings || {}).map(([k, v]) => ` <span class="flag" title="${esc(k)}">${esc(k === 'dataCategory' ? v : `${k.replace(/Behavior$/, '')}: ${v}`)}</span>`).join('')}</td>
+                <td>${c.isHidden?'<span class="flag hidden">hidden</span>':''}${c.sortByColumn?` <span class="flag">sort: ${esc(c.sortByColumn)}</span>`:''}</td>
               </tr>
             `;}).join('')}
           </tbody>
