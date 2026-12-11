@@ -3524,36 +3524,67 @@ function projectionRef(queryRef, bound) {
    its filter panels through group state on "selected visuals"; comodu20's and Pensadero's
    legacy reports hide visuals directly. */
 
-/* One bookmark as { id, name, folder, page, display, data, targets, visuals, groups }. display /
-   data: whether applying it sets visibility / filters (options.suppressDisplay / suppressData).
-   targets: the only IDs it touches when it applies to selected visuals (applyOnlyToTargetVisuals),
-   else null. visuals / groups: the captured state, id → 'shown' | 'hidden'. */
+/* One bookmark as { id, name, folder, page, display, data, navigates, targets, visuals, groups,
+   modes, otherPages }. display / data / navigates: Power BI's Display, Data and Current page options
+   (options.suppressDisplay / suppressData / suppressActiveSection, each off when absent). targets:
+   the only IDs it touches when it applies to selected visuals (applyOnlyToTargetVisuals), else null.
+   visuals / groups: the captured state on its page, id → 'shown' | 'hidden'. modes: the visuals it
+   puts in spotlight or focus mode (display.mode "spotlight" / "maximize"). otherPages: a bookmark
+   with Current page off applies to whichever page is open, so the state it captured for its other
+   pages, page → { visuals, groups, modes }; empty for one that switches page. */
 function normaliseBookmark(b, folder) {
   if (!b || typeof b !== 'object') return null;
   const opts = b.options || {};
   const es = b.explorationState || {};
   const sections = es.sections || {};
   const page = es.activeSection || Object.keys(sections)[0] || '';
-  const sec = sections[page] || {};
-  const visuals = {};
-  for (const [id, st] of Object.entries(sec.visualContainers || {})) {
-    const mode = st && st.singleVisual && st.singleVisual.display && st.singleVisual.display.mode;
-    visuals[id] = mode === 'hidden' ? 'hidden' : 'shown';
-  }
-  const groups = {};
-  const walkGroups = (obj) => {
-    for (const [id, g] of Object.entries(obj || {})) {
-      if (g && typeof g.isHidden === 'boolean') groups[id] = g.isHidden ? 'hidden' : 'shown';
-      if (g && g.children) walkGroups(g.children);
+  const stateOf = (sec) => {
+    const visuals = {}, groups = {}, modes = {};
+    for (const [id, st] of Object.entries((sec && sec.visualContainers) || {})) {
+      const mode = st && st.singleVisual && st.singleVisual.display && st.singleVisual.display.mode;
+      visuals[id] = mode === 'hidden' ? 'hidden' : 'shown';
+      if (mode === 'spotlight' || mode === 'maximize') modes[id] = mode === 'maximize' ? 'focus' : 'spotlight';
     }
+    const walkGroups = (obj) => {
+      for (const [id, g] of Object.entries(obj || {})) {
+        if (g && typeof g.isHidden === 'boolean') groups[id] = g.isHidden ? 'hidden' : 'shown';
+        if (g && g.children) walkGroups(g.children);
+      }
+    };
+    walkGroups(sec && sec.visualContainerGroups);
+    return { visuals, groups, modes };
   };
-  walkGroups(sec.visualContainerGroups);
+  const navigates = !opts.suppressActiveSection;
+  const otherPages = {};
+  if (!navigates) for (const [name, sec] of Object.entries(sections)) if (name !== page) otherPages[name] = stateOf(sec);
   return {
     id: b.name || '', name: b.displayName || b.name || 'Bookmark', folder: folder || '', page,
-    display: !opts.suppressDisplay, data: !opts.suppressData,
+    display: !opts.suppressDisplay, data: !opts.suppressData, navigates,
     targets: opts.applyOnlyToTargetVisuals ? (opts.targetVisualNames || []) : null,
-    visuals, groups,
+    ...stateOf(sections[page]), otherPages,
   };
+}
+
+/* The bookmarks to show on a page: the ones captured on it, then the ones with Current page off
+   that captured state for it too — those apply to whichever page is open, so each is listed with
+   that page's state (and `capturedOn`, the page it was made on). */
+function bookmarksOnPage(bookmarks, pageName) {
+  const own = [], visiting = [];
+  for (const b of (bookmarks || [])) {
+    if (b.page === pageName) own.push(b);
+    else if (!b.navigates && b.otherPages && b.otherPages[pageName]) visiting.push({ ...b, ...b.otherPages[pageName], page: pageName, capturedOn: b.page });
+  }
+  return [...own, ...visiting];
+}
+
+/* The spotlight / focus mode a bookmark puts a visual in, or '' — only where it sets the visual. */
+function bookmarkMode(bookmark, item) {
+  return (bookmarkSets(bookmark, item, false) && bookmark.modes && bookmark.modes[item.id]) || '';
+}
+
+/* What a bookmark's options are, in Power BI's words: Data, Display, Current page. */
+function bookmarkCaptures(b) {
+  return [b.data ? 'data' : '', b.display ? 'display' : '', b.navigates === false ? '' : 'current page'].filter(Boolean).join(', ') || '—';
 }
 
 /* Legacy: report.json's stringified config.bookmarks — bookmark objects, or folders
@@ -4898,7 +4929,10 @@ async function loadProject(byPath, project) {
     parsed.forEach((res, i) => {
       const rn = reports[i].name;
       for (const p of res.pages) { p.pageId = p.name; p.report = rn; p.name = `${rn}/${p.name}`; p.displayName = `${rn} · ${p.displayName}`; }
-      for (const b of res.bookmarks) { b.page = `${rn}/${b.page}`; b.report = rn; }
+      for (const b of res.bookmarks) {
+        b.page = `${rn}/${b.page}`; b.report = rn;
+        b.otherPages = Object.fromEntries(Object.entries(b.otherPages || {}).map(([k, v]) => [`${rn}/${k}`, v]));
+      }
       for (const st of (res.sites || [])) { st.page = st.page ? `${rn} · ${st.page}` : rn; st.pageName = st.pageName ? `${rn}/${st.pageName}` : ''; }
     });
   }
@@ -6389,7 +6423,7 @@ function renderPages() {
                 <div class="pages-list-meta">
                   ${search
                     ? `<span class="${stat.matches>0?'m':'u'}">${stat.matches} match${stat.matches!==1?'es':''}</span> · <span class="v">${stat.total} visual${stat.total!==1?'s':''}</span>`
-                    : `<span class="v">${stat.total} visual${stat.total!==1?'s':''}</span>${unbound > 0 ? ` · <span class="u">${unbound} unbound</span>` : ''}`}${[p.hidden ? 'hidden' : '', (p.kind || '').toLowerCase()].filter(Boolean).map(f => ` · <span class="u">${esc(f)}</span>`).join('')}${(() => { const n = (App.state.bookmarks || []).filter(b => b.page === p.name).length; return n ? ` · <span class="u">${n} bookmark${n === 1 ? '' : 's'}</span>` : ''; })()}
+                    : `<span class="v">${stat.total} visual${stat.total!==1?'s':''}</span>${unbound > 0 ? ` · <span class="u">${unbound} unbound</span>` : ''}`}${[p.hidden ? 'hidden' : '', (p.kind || '').toLowerCase()].filter(Boolean).map(f => ` · <span class="u">${esc(f)}</span>`).join('')}${(() => { const n = bookmarksOnPage(App.state.bookmarks, p.name).length; return n ? ` · <span class="u">${n} bookmark${n === 1 ? '' : 's'}</span>` : ''; })()}
                 </div>
               </div>
             `;
@@ -6463,7 +6497,9 @@ function visualRowHtml(v, groupsById, search, bookmark) {
     const { state, sets } = bookmarkEffect(bookmark, v, false, groupsById);
     untouched = state !== 'shown';
     const word = state === 'shown' ? 'shown' : state === 'hidden' ? 'hidden' : 'hidden · group';
-    pill = !sets
+    const mode = state === 'shown' ? bookmarkMode(bookmark, v) : '';
+    pill = mode ? `<span class="usage-pill shown" title="Shown, in ${mode === 'focus' ? 'focus mode (full screen)' : 'spotlight (the other visuals dimmed)'}, under this bookmark">shown · ${mode}</span>`
+      : !sets
       ? `<span class="usage-pill structural" title="This bookmark leaves it alone: it stays as the page is saved (unless something clicked before changed it)">${word} · unchanged</span>`
       : state === 'shown' ? '<span class="usage-pill shown" title="Shown under this bookmark">shown</span>'
       : state === 'hidden' ? '<span class="usage-pill" title="Hidden by this bookmark">hidden</span>'
@@ -6596,7 +6632,7 @@ function renderSinglePageDetail(root) {
 
   // Preview one of this page's bookmarks: each row then shows what that bookmark does to it.
   // Options carry the bookmark's index, never file text, as their value.
-  const bms = (App.state.bookmarks || []).filter(b => b.page === p.name);
+  const bms = bookmarksOnPage(App.state.bookmarks, p.name);
   const bmIndex = App.state.pageBookmark[p.name] ?? -1;
   const bookmark = bms[bmIndex] || null;
 
@@ -6618,7 +6654,8 @@ function renderSinglePageDetail(root) {
       </select>
       ${bookmark ? `<span style="color:var(--text-3)">${bookmark.display
         ? `${bookmark.targets ? `applies to ${bookmark.targets.length} selected visual${bookmark.targets.length === 1 ? '' : 's'}; the rest stay as the page is saved` : 'applies to all visuals'} · faded rows end up hidden`
-        : 'doesn\'t capture display — it only changes filters, so every visual stays as the page is saved'}</span>` : ''}
+        : 'doesn\'t capture display — it only changes filters, so every visual stays as the page is saved'}${bookmark.navigates === false
+        ? ` · doesn't switch page (Current page off): it applies to whichever page is open${bookmark.capturedOn ? ', here with the state it captured for this page' : ''}` : ''}</span>` : ''}
     </div>` : ''}
 
     ${visuals.length === 0
@@ -7206,7 +7243,7 @@ function renderNotes() {
       <li>Page order read from <code>pages.json → pageOrder[]</code>; if absent, all <code>[pageName]/page.json</code> files are discovered by scanning</li>
       <li>Per-page metadata from <code>[pageName]/page.json</code> — <code>name</code>, <code>displayName</code>, <code>width</code>, <code>height</code>, <code>visibility: "HiddenInViewMode"</code> (hidden) and <code>type</code> (<code>Drillthrough</code> / <code>Tooltip</code>). A <code>pageBinding</code> alone isn't read as a kind: real reports keep one on ordinary, visible pages.</li>
       <li>Each visual lives at <code>[pageName]/visuals/[visualName]/visual.json</code> — ID from <code>name</code>, type from <code>visual.visualType</code>, position from <code>position.{x,y,z,width,height,tabOrder}</code>, field bindings from <code>visual.query.queryState.[role].projections[]</code> — the <code>queryRef</code>, unless it names another field than the projection's <code>field</code> binds, and then the bound field (inside the queryRef's wrapper, e.g. <code>SparklineData(…)</code>). queryRefs go stale: a measure renamed or moved to another table after it was bound keeps its old one (<code>fca.$TCO</code> for <code>fca.#TotalCost</code> in microsoft/fabric-toolbox's FCA report; <code>Measure Table.Sales Amount</code> for <code>Sales.Sales Amount</code> in RuiRomano's demo), and a field bound twice gets a numbered one (<code>Quota Limit1</code>). A projection without a <code>queryRef</code> uses its <code>field</code>, hidden from <code>isHidden</code>, title from <code>visual.visualContainerObjects.title</code>, parent group from <code>parentGroupName</code>. A container declaring <code>visualGroup</code> is a group (name, <code>isHidden</code>), not a visual.</li>
-      <li><strong>Bookmarks</strong> (both formats: PBIR <code>bookmarks/*.bookmark.json</code>, ordered and foldered by <code>bookmarks.json</code> whose folders list bookmark names; legacy <code>config.bookmarks</code>, folders holding the bookmark objects under <code>children</code>). A bookmark captures one page (<code>explorationState.activeSection</code>); its show/hide state is <code>sections[page].visualContainers[id].singleVisual.display.mode</code> (<code>"hidden"</code>, or absent for a captured visual that's shown) and <code>visualContainerGroups[id].isHidden</code> for groups, nested under <code>children</code>. <code>options.suppressDisplay</code> means it sets no visibility, <code>suppressData</code> no filters, and <code>applyOnlyToTargetVisuals</code> limits it to <code>targetVisualNames</code>. Confirmed against real show/hide bookmarks: FHSQLMonitor's filter panels toggle group state on selected visuals; comodu20's and Pensadero's legacy reports hide visuals directly.</li>
+      <li><strong>Bookmarks</strong> (both formats: PBIR <code>bookmarks/*.bookmark.json</code>, ordered and foldered by <code>bookmarks.json</code> whose folders list bookmark names; legacy <code>config.bookmarks</code>, folders holding the bookmark objects under <code>children</code>). A bookmark captures one page (<code>explorationState.activeSection</code>); its show/hide state is <code>sections[page].visualContainers[id].singleVisual.display.mode</code> (<code>"hidden"</code>, or absent for a captured visual that's shown) and <code>visualContainerGroups[id].isHidden</code> for groups, nested under <code>children</code>. <code>options.suppressDisplay</code> means it sets no visibility, <code>suppressData</code> no filters, <code>suppressActiveSection</code> (Current page off) that it doesn't switch page but applies to whichever page is open, and <code>applyOnlyToTargetVisuals</code> limits it to <code>targetVisualNames</code>. <code>display.mode</code> <code>"spotlight"</code> or <code>"maximize"</code> is a shown visual in spotlight or focus mode. Confirmed against real show/hide bookmarks: FHSQLMonitor's filter panels toggle group state on selected visuals; comodu20's and Pensadero's legacy reports hide visuals directly.</li>
       <li>Each visual, page and report-level JSON file is parsed and passed <em>separately</em> through the same reference walker used for the legacy format (concatenated JSON documents wouldn't parse), so the Usage analyzer works identically across both</li>
     </ul>
     <p>Microsoft docs: <a href="https://learn.microsoft.com/en-us/power-bi/developer/projects/projects-report" target="_blank">PBIP Report folder</a> · <a href="https://github.com/microsoft/json-schemas/tree/main/fabric/item/report/definition" target="_blank">PBIR JSON schemas</a></p>
@@ -7228,7 +7265,7 @@ function renderNotes() {
       <li><strong>Copy</strong> uses the async Clipboard API with a <code>document.execCommand('copy')</code> fallback for <code>file://</code>; <strong>Download</strong> writes a <code>&lt;projectName&gt;.md</code> via a Blob URL</li>
       <li>Built by <code>buildMarkdownExport(opts)</code> from <code>App.state</code> — same data the other tabs render, so it always reflects the loaded model (legacy or PBIR)</li>
       <li><strong>Report pages</strong> — each page's heading carries <code>· hidden</code> / <code>· drillthrough</code> / <code>· tooltip</code> and its page ID, then a table with one row per visual and per group: <em>Visual ID</em> (the key bookmarks use in <code>targetVisualNames</code> and <code>visualContainers</code> / <code>visualContainerGroups</code>), type, title, hidden (<code>yes</code>, or <code>via group</code> when an enclosing group is hidden — how bookmark-toggled panels usually work), group, fields. The title is the visual's own when set; otherwise the measure driving a dynamic title <em>(dynamic)</em>, a textbox's text <em>(text)</em>, or an auto label shaped like Power BI's default title, e.g. "Sales Amount by Category" <em>(auto)</em> — most visuals set no title of their own.</li>
-      <li><strong>Bookmarks per page</strong> — a table of the page's bookmarks (ID, folder, "all visuals" or <em>N selected visuals</em>, whether it captures display and/or data), then a matrix: one column per bookmark, a <em>Default</em> column, and a row for each visual or group some bookmark leaves differently from its default. Cells: <code>shown</code>, <code>hidden</code>, <code>via group</code> (an enclosing group ends up hidden — how panel bookmarks usually work), or <code>—</code> (the bookmark doesn't touch it: it doesn't capture display, the visual is outside its selected visuals, or the visual was added after it was made). Past six bookmarks the page gets one line per bookmark instead (shows / hides / hidden via group). Bookmarks whose page no longer exists are listed at the end. The Pages tab previews any bookmark on a page, as the page looks once it applies to the page as saved: a visual it leaves alone — on a "selected visuals" bookmark, every visual outside the selection — shows its saved state, marked <em>unchanged</em>, and a group the bookmark shows or hides takes its members along, selected or not. Faded rows end up hidden. (FHSQLMonitor's 70 filter-panel bookmarks select only the panel; the 939 visual rows they leave alone stay on screen.)</li>
+      <li><strong>Bookmarks per page</strong> — a table of the page's bookmarks (ID, folder, "all visuals" or <em>N selected visuals</em>, which of Data, Display and Current page it has on; a bookmark with Current page off is listed on every page it captured state for, marked with the page it was made on), then a matrix: one column per bookmark, a <em>Default</em> column, and a row for each visual or group some bookmark leaves differently from its default. Cells: <code>shown</code>, <code>hidden</code>, <code>via group</code> (an enclosing group ends up hidden — how panel bookmarks usually work), or <code>—</code> (the bookmark doesn't touch it: it doesn't capture display, the visual is outside its selected visuals, or the visual was added after it was made). Past six bookmarks the page gets one line per bookmark instead (shows / hides / hidden via group). Bookmarks whose page no longer exists are listed at the end. The Pages tab previews any bookmark on a page, as the page looks once it applies to the page as saved: a visual it leaves alone — on a "selected visuals" bookmark, every visual outside the selection — shows its saved state, marked <em>unchanged</em>, and a group the bookmark shows or hides takes its members along, selected or not. Faded rows end up hidden. (FHSQLMonitor's 70 filter-panel bookmarks select only the panel; the 939 visual rows they leave alone stay on screen.)</li>
     </ul>
 
     <h2>13. Known limitations / TODO</h2>
@@ -8265,12 +8302,13 @@ function buildMarkdownExport(o) {
       return kind === 'text' ? `"${t}" _(text)_` : `${t} _(${kind})_`;
     };
     const idCell = (id) => id ? `\`${id}\`` : '—';
+    const pageLabel = (name) => { const pg = s.pages.find(x => x.name === name); return pg ? (pg.displayName || pg.name) : name; };
     const bookmarkTable = (bms) => {
       push('| Bookmark | ID | Folder | Applies to | Captures |', '|---|---|---|---|---|');
       for (const b of bms) {
         const scope = b.targets ? `${b.targets.length} selected visual${b.targets.length === 1 ? '' : 's'}` : 'all visuals';
-        const captures = [b.display ? 'display' : '', b.data ? 'data' : ''].filter(Boolean).join(', ') || '—';
-        push(`| ${mdCell(b.name)} | ${idCell(b.id)} | ${mdCell(b.folder)} | ${scope} | ${captures} |`);
+        const from = b.capturedOn ? ` _(made on ${mdCell(pageLabel(b.capturedOn))})_` : '';
+        push(`| ${mdCell(b.name)}${from} | ${idCell(b.id)} | ${mdCell(b.folder)} | ${scope} | ${bookmarkCaptures(b)} |`);
       }
       push('');
     };
@@ -8304,7 +8342,7 @@ function buildMarkdownExport(o) {
         }
       }
 
-      const bms = (s.bookmarks || []).filter(b => b.page === p.name);
+      const bms = bookmarksOnPage(s.bookmarks, p.name);
       if (!bms.length) continue;
       push('#### Bookmarks', '');
       bookmarkTable(bms);
@@ -8314,15 +8352,17 @@ function buildMarkdownExport(o) {
       const rows = [...groups.map(it => ({ it, isGroup: true })), ...p.visuals.map(it => ({ it, isGroup: false }))]
         .map(r => ({ ...r,
           def: ({ yes: 'hidden', 'via group': 'via group' })[hiddenState(r.it, groupsById)] || 'shown',
-          states: bms.map(b => bookmarkState(b, r.it, r.isGroup, groupsById)) }));
-      const changed = rows.filter(r => r.states.some(st => st && st !== r.def));
+          states: bms.map(b => bookmarkState(b, r.it, r.isGroup, groupsById)),
+          modes: bms.map(b => r.isGroup ? '' : bookmarkMode(b, r.it)) }));
+      const changed = rows.filter(r => r.states.some((st, i) => st && (st !== r.def || r.modes[i])));
+      const cell = (r, i) => (r.states[i] || '—') + (r.states[i] === 'shown' && r.modes[i] ? ` (${r.modes[i]})` : '');
       if (bms.length <= 6) {
         if (changed.length) {
           push(`| Visual ID | Type | Title | Group | Default | ${bms.map(b => mdCell(b.name)).join(' | ')} |`,
             `|---|---|---|---|---|${bms.map(() => '---').join('|')}|`);
           for (const r of changed) {
             const title = r.isGroup ? (r.it.name || '—') : labelCell(r.it);
-            push(`| ${idCell(r.it.id)} | ${r.isGroup ? 'group' : mdCell(r.it.type)} | ${mdCell(title)} | ${mdCell(groupName(r.it.parentGroup))} | ${r.def} | ${r.states.map(st => st || '—').join(' | ')} |`);
+            push(`| ${idCell(r.it.id)} | ${r.isGroup ? 'group' : mdCell(r.it.type)} | ${mdCell(title)} | ${mdCell(groupName(r.it.parentGroup))} | ${r.def} | ${r.states.map((st, i) => cell(r, i)).join(' | ')} |`);
           }
         }
       } else {
@@ -8332,7 +8372,7 @@ function buildMarkdownExport(o) {
         };
         bms.forEach((b, i) => {
           const parts = [['shows', 'shown'], ['hides', 'hidden'], ['hidden via group', 'via group']]
-            .map(([label, st]) => [label, changed.filter(r => r.states[i] === st).map(itemName)])
+            .map(([label, st]) => [label, changed.filter(r => r.states[i] === st).map(r => itemName(r) + (st === 'shown' && r.modes[i] ? ` in ${r.modes[i]}` : ''))])
             .filter(([, items]) => items.length)
             .map(([label, items]) => `${label}: ${items.join(', ')}`);
           push(`- **${mdCell(b.name)}** ${idCell(b.id)} — ${parts.join('; ') || 'no show/hide changes'}`);
@@ -8344,7 +8384,7 @@ function buildMarkdownExport(o) {
     }
     // A bookmark whose page has since been deleted would otherwise drop out of the export.
     const pageNames = new Set(s.pages.map(p => p.name));
-    const orphans = (s.bookmarks || []).filter(b => !pageNames.has(b.page));
+    const orphans = (s.bookmarks || []).filter(b => !pageNames.has(b.page) && !Object.keys(b.otherPages || {}).some(n => pageNames.has(n)));
     if (orphans.length) { push('### Bookmarks without a matching page', ''); bookmarkTable(orphans); }
   }
 

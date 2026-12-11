@@ -141,7 +141,7 @@ test('export: bookmark table + visibility matrix (FHSQLMonitor pair)', async () 
   const md = exportPages(pages, bookmarks || []);
   has(md, '#### Bookmarks');
   has(md, '| Bookmark | ID | Folder | Applies to | Captures |');
-  has(md, '| Filter panel opened | `bmOpen` | Stored procedures | 4 selected visuals | display |');
+  has(md, '| Filter panel opened | `bmOpen` | Stored procedures | 4 selected visuals | display, current page |');
   has(md, '| Visual ID | Type | Title | Group | Default | Filter panel closed | Filter panel opened |');
   has(md, '| `gOpen` | group | Filter panel opened |  | hidden | hidden | shown |');
   has(md, '| `gClosed` | group | Filter panel closed |  | shown | shown | hidden |');
@@ -183,7 +183,7 @@ test('export: legacy bookmarks, and ones whose page no longer exists', () => {
   const bookmarks = defined(X.parseLegacyBookmarks, 'parseLegacyBookmarks')(legacyText);
   bookmarks[3].page = 'ReportSectionGone';
   const md = exportPages(pages, bookmarks);
-  has(md, '| Hide filter pane | `bmHide` | Panels | all visuals | display |');
+  has(md, '| Hide filter pane | `bmHide` | Panels | all visuals | display, current page |');
   has(md, '| `s1` | slicer | Review status | Slicers base | via group | shown | hidden | — |');
   has(md, '### Bookmarks without a matching page');
   has(md, '| Deleted page bookmark | `bmGone` |');
