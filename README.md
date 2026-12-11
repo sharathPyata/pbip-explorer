@@ -73,6 +73,14 @@ The file can be opened directly from disk — no web server required.
 
 ---
 
+## Power BI Desktop skill for AI agents
+
+[`skills/power-bi-desktop/`](skills/power-bi-desktop/) is a separate download: a reference that AI agents (Claude, Copilot and others) can load as a skill when they build Power BI reports or HTML mockups of them. `SKILL.md` lists what Power BI Desktop can and can't do (visuals, formatting, canvas limits, themes and the Fluent 2 look, interactions, bookmarks, DAX, visual calculations, PBIP/PBIR/TMDL, accessibility, export and refresh limits, retirements) from Microsoft's documentation, schemas and sample files, with one section per monthly Desktop release from June 2026. Two reference files list every format card per visual type and how to write PBIR files by hand. Tell the agent which release you use, for example "features up to September 2026 (2.158)", and it stops reading there. It isn't used by PBIP Explorer itself.
+
+To use it with Claude Code, copy the `power-bi-desktop` folder into `~/.claude/skills/` (or your project's `.claude/skills/`). Other agents can read the files directly, starting with `SKILL.md`.
+
+---
+
 ## What's a PBIP folder?
 
 In Power BI Desktop, **File → Save As → Power BI Project (folder)** saves the report as a directory tree:
