@@ -461,6 +461,7 @@ body {
 .source-type-badge.api { background: #ffe5cc; color: var(--orange); }
 .source-type-badge.analysis-services { background: var(--yellow-badge); color: var(--yellow-text); }
 .source-type-badge.other { background: #e9ecef; color: #495057; }
+.source-type-badge.onelake { background: #d6f0f7; color: #1a6080; }
 .source-name { font-size: 15px; font-weight: 600; }
 .source-server { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
 .source-count {
@@ -1409,6 +1410,11 @@ function normalizeIndent(text) {
   return lines.map(ln => ln.length >= minIndent ? ln.slice(minIndent) : ln).join('\n');
 }
 
+/* Column settings shown as they're written: the data category (City, WebUrl, ImageUrl…), the
+   encoding hint, and the text indexing a column asks for (stringIndexingBehavior, compatibility
+   level 1707, and fullTextIndexingBehavior, 1708 — both previewed in September 2026). */
+const COLUMN_SETTINGS = ['dataCategory', 'encodingHint', 'stringIndexingBehavior', 'fullTextIndexingBehavior'];
+
 function parseTable(text) {
   const desc = extractLeadingComment(text);
   const nameMatch = text.match(/^table\s+(.+?)\s*$/m);
@@ -1500,6 +1506,19 @@ function parseTable(text) {
     const displayFolder = (propsBlock.match(/\n\t\tdisplayFolder:\s*(.+)/) || [])[1] || '';
     const formatString = (propsBlock.match(/\n\t\tformatString:\s*(.+)/) || [])[1] || '';
     const summarizeBy = (propsBlock.match(/\n\t\tsummarizeBy:\s*(\w+)/) || [])[1] || '';
+    // Aggregations: `alternateOf` names the detail column (or table, for a count) this column
+    // stands in for, and how — sum, min, max, count, groupBy.
+    let alternateOf = null;
+    const altM = propsBlock.match(/\n\t\talternateOf\s*\n((?:\t\t\t.*\n?)*)/);
+    if (altM) {
+      const altProp = n => unquote(((altM[1].match(new RegExp(`^\\t\\t\\t${n}:\\s*(.+?)\\s*$`, 'm')) || [])[1] || ''));
+      alternateOf = { summarization: altProp('summarization'), baseColumn: altProp('baseColumn'), baseTable: altProp('baseTable') };
+    }
+    const settings = {};
+    for (const k of COLUMN_SETTINGS) {
+      const v = (propsBlock.match(new RegExp(`\\n\\t\\t${k}:\\s*(.+)`)) || [])[1];
+      if (v) settings[k] = v.trim();
+    }
     columns.push({
       name: colName, dataType, isHidden,
       sortByColumn: unquote(sortBy.trim()),   // strip surrounding quotes so lookup matches
@@ -1508,6 +1527,7 @@ function parseTable(text) {
       formatString: formatString.trim(),
       summarizeBy: summarizeBy.trim(),
       calcDax,   // empty string for regular columns; DAX expression for calculated columns
+      alternateOf, settings,
     });
   }
 
@@ -1641,72 +1661,35 @@ function parseTable(text) {
     i++;
   }
 
-  // Partition: kind can be `m` (Power Query M) or `calculated` (DAX).
-  // The source can be in three forms (mirrors measure DAX forms):
-  //   1. Triple-backtick fenced:  source = ```\n   M code\n   ```
-  //   2. Single-line:             source = <expression>
-  //   3. Indented continuation:   source =\n  <indented M block>
-  let partitionSource = '', partitionKind = '';
-  const partMatch = text.match(/^\tpartition\s+.+?\s*=\s*(\w+)\s*$/m);
-  if (partMatch) {
-    partitionKind = partMatch[1];
-    const rest = text.slice(partMatch.index + partMatch[0].length);
-    // Use [ \t]* (not \s*) so we don't accidentally consume newlines and gobble
-    // the next line's content into firstChunk.
-    const sm = rest.match(/\n\t\tsource[ \t]*=[ \t]*(.*)/);
-    if (sm) {
-      const firstChunk = sm[1];  // whatever's on the same line after `=`
-      let after = rest.slice(sm.index + sm[0].length);
-      if (after.startsWith('\n')) after = after.slice(1);
-
-      if (firstChunk.startsWith('```')) {
-        // Form 1: triple-backtick fence — read lines until closing ```
-        const parts = [];
-        const tail = firstChunk.slice(3);
-        if (tail.trim()) parts.push(tail);
-        const lines = after.split('\n');
-        for (const ln of lines) {
-          if (ln.includes('```')) {
-            const before = ln.split('```')[0];
-            if (before.trim()) parts.push(before);
-            break;
-          }
-          parts.push(ln);
-        }
-        partitionSource = normalizeIndent(parts.join('\n')).trim();
-      } else {
-        // Forms 2 & 3 combined: optional content on same line as `source =` PLUS
-        // optional indented continuation lines below. This handles all three patterns:
-        //   - source = let\n  <continuation>      (PBIP Desktop sometimes writes this)
-        //   - source = CALENDAR(...)              (single-line, no continuation)
-        //   - source =\n  <indented M block>      (classic Form 3)
-        const lines = after.split('\n');
-        const continuationLines = [];
-        for (const ln of lines) {
-          if (/^\t[^\t]/.test(ln)) break;   // stop at next table-level item (1-tab indent)
-          continuationLines.push(ln);
-        }
-        // Find the minimum leading whitespace of the non-empty continuation lines.
-        // We'll prepend that same indent to firstChunk so normalizeIndent dedents everything uniformly.
-        let minIndentStr = '';
-        let minIndentLen = Infinity;
-        for (const ln of continuationLines) {
-          if (!ln.trim()) continue;
-          const m = ln.match(/^(\s*)/);
-          if (m && m[1].length < minIndentLen) {
-            minIndentLen = m[1].length;
-            minIndentStr = m[1];
-          }
-        }
-        const parts = [];
-        if (firstChunk.trim()) parts.push(minIndentStr + firstChunk.trim());
-        parts.push(...continuationLines);
-        partitionSource = normalizeIndent(parts.join('\n')).trim();
-      }
-    }
+  // Partitions. Most tables have one; incremental refresh, hybrid tables and Direct Lake tables
+  // built from several sources can have more. Each is read on its own; the first stands for the
+  // table where the app wants one source.
+  const partitions = [];
+  const partLines = text.split('\n');
+  for (let i = 0; i < partLines.length; i++) {
+    const pm = partLines[i].match(/^\tpartition\s+(.+?)\s*=\s*(\w+)\s*$/);
+    if (!pm) continue;
+    let k = i + 1;
+    while (k < partLines.length && !/^\t[^\t]/.test(partLines[k]) && !/^\S/.test(partLines[k])) k++;
+    const block = partLines.slice(i, k).join('\n');
+    const { partitionSource: src, partitionKind: kind } = readTmdlPartitionSource(block);
+    const prop = name => ((block.match(new RegExp(`^\\t\\t\\t?${name}:\\s*(.+?)\\s*$`, 'm')) || [])[1] || '');
+    partitions.push({
+      name: unquote(pm[1]), kind, mode: prop('mode'),
+      source: kind === 'entity' ? '' : src,
+      // An entity partition (Direct Lake, or a dataflow) names a table in the source an
+      // expression connects to, in a source block of properties rather than M.
+      entityName: unquote(prop('entityName')), schemaName: unquote(prop('schemaName')),
+      expressionSource: unquote(prop('expressionSource')),
+    });
+    i = k - 1;
   }
+  const first = partitions[0] || null;
+  const partitionKind = first ? first.kind : '';
+  const partitionSource = !first ? '' : first.kind === 'entity' ? entitySourceText(first) : first.source;
   const modeMatch = text.match(/^\t\tmode:\s*(\w+)/m);
-  const mode = modeMatch ? modeMatch[1] : 'import';
+  const mode = (first && first.mode) || (modeMatch ? modeMatch[1] : 'import');
+  const refreshPolicy = parseTmdlRefreshPolicy(text);
 
   // Calculation group block (full parsing: precedence, items with multi-line DAX, ordinal, formatStringDefinition)
   const isCalcGroup = /^\tcalculationGroup\b/m.test(text);
@@ -1822,13 +1805,131 @@ function parseTable(text) {
 
   return {
     name, description: desc, columns, measures,
-    partitionSource, mode, partitionKind,
+    partitionSource, mode, partitionKind, partitions, refreshPolicy,
     hierarchies, isHidden, isPrivate, showAsVariationsOnly,
     isCalcGroup, calcItems, calcGroupPrecedence,
     annotations: tableAnnotations,
     hierColumnRefs: [...hierColumnRefs],
     calendars,
   };
+}
+
+/* One TMDL partition block (its `partition <name> = <kind>` line and what follows): its kind and
+   source, the M or DAX in any of the three forms an expression takes. */
+function readTmdlPartitionSource(text) {
+  // Partition: kind can be `m` (Power Query M) or `calculated` (DAX).
+  // The source can be in three forms (mirrors measure DAX forms):
+  //   1. Triple-backtick fenced:  source = ```\n   M code\n   ```
+  //   2. Single-line:             source = <expression>
+  //   3. Indented continuation:   source =\n  <indented M block>
+  let partitionSource = '', partitionKind = '';
+  const partMatch = text.match(/^\tpartition\s+.+?\s*=\s*(\w+)\s*$/m);
+  if (partMatch) {
+    partitionKind = partMatch[1];
+    const rest = text.slice(partMatch.index + partMatch[0].length);
+    // Use [ \t]* (not \s*) so we don't accidentally consume newlines and gobble
+    // the next line's content into firstChunk.
+    const sm = rest.match(/\n\t\tsource[ \t]*=[ \t]*(.*)/);
+    if (sm) {
+      const firstChunk = sm[1];  // whatever's on the same line after `=`
+      let after = rest.slice(sm.index + sm[0].length);
+      if (after.startsWith('\n')) after = after.slice(1);
+
+      if (firstChunk.startsWith('```')) {
+        // Form 1: triple-backtick fence — read lines until closing ```
+        const parts = [];
+        const tail = firstChunk.slice(3);
+        if (tail.trim()) parts.push(tail);
+        const lines = after.split('\n');
+        for (const ln of lines) {
+          if (ln.includes('```')) {
+            const before = ln.split('```')[0];
+            if (before.trim()) parts.push(before);
+            break;
+          }
+          parts.push(ln);
+        }
+        partitionSource = normalizeIndent(parts.join('\n')).trim();
+      } else {
+        // Forms 2 & 3 combined: optional content on same line as `source =` PLUS
+        // optional indented continuation lines below. This handles all three patterns:
+        //   - source = let\n  <continuation>      (PBIP Desktop sometimes writes this)
+        //   - source = CALENDAR(...)              (single-line, no continuation)
+        //   - source =\n  <indented M block>      (classic Form 3)
+        const lines = after.split('\n');
+        const continuationLines = [];
+        for (const ln of lines) {
+          if (/^\t[^\t]/.test(ln)) break;   // stop at next table-level item (1-tab indent)
+          continuationLines.push(ln);
+        }
+        // Find the minimum leading whitespace of the non-empty continuation lines.
+        // We'll prepend that same indent to firstChunk so normalizeIndent dedents everything uniformly.
+        let minIndentStr = '';
+        let minIndentLen = Infinity;
+        for (const ln of continuationLines) {
+          if (!ln.trim()) continue;
+          const m = ln.match(/^(\s*)/);
+          if (m && m[1].length < minIndentLen) {
+            minIndentLen = m[1].length;
+            minIndentStr = m[1];
+          }
+        }
+        const parts = [];
+        if (firstChunk.trim()) parts.push(minIndentStr + firstChunk.trim());
+        parts.push(...continuationLines);
+        partitionSource = normalizeIndent(parts.join('\n')).trim();
+      }
+    }
+  }
+  return { partitionSource, partitionKind };
+}
+
+/* What an entity partition stands for where the app wants a source: "entity: sales (dbo)". */
+function entitySourceText(p) {
+  return p.entityName ? `entity: ${p.entityName}${p.schemaName ? ` (${p.schemaName})` : ''}` : '';
+}
+
+/* Incremental refresh: `refreshPolicy` one tab in, its settings two tabs in, and the M that
+   filters each refresh window (sourceExpression) and checks for changes (pollingExpression). */
+function parseTmdlRefreshPolicy(text) {
+  const lines = text.split('\n');
+  const at = lines.findIndex(ln => /^\trefreshPolicy\s*$/.test(ln));
+  if (at < 0) return null;
+  const rp = {};
+  for (let i = at + 1; i < lines.length && !/^\t[^\t]/.test(lines[i]) && !/^\S/.test(lines[i]); i++) {
+    const kv = lines[i].match(/^\t\t(\w+)\s*:\s*(.+?)\s*$/);
+    if (kv) { rp[kv[1]] = kv[2]; continue; }
+    const ex = lines[i].match(/^\t\t(sourceExpression|pollingExpression)\s*=\s*(.*)$/);
+    if (ex) {
+      const { text: expr, end } = readTmdlExpression(lines, i, ex[2]);
+      rp[ex[1]] = expr; i = end;
+    }
+  }
+  return normaliseRefreshPolicy(rp);
+}
+function normaliseRefreshPolicy(rp) {
+  if (!rp) return null;
+  const num = v => (v === undefined || v === '' || v === null ? null : Number(v));
+  return {
+    policyType: rp.policyType || 'basic', mode: rp.mode || 'import',
+    rollingWindowGranularity: rp.rollingWindowGranularity || '', rollingWindowPeriods: num(rp.rollingWindowPeriods),
+    incrementalGranularity: rp.incrementalGranularity || '', incrementalPeriods: num(rp.incrementalPeriods),
+    incrementalPeriodsOffset: num(rp.incrementalPeriodsOffset),
+    sourceExpression: tmslText(rp.sourceExpression || '').trim(), pollingExpression: tmslText(rp.pollingExpression || '').trim(),
+  };
+}
+/* "keeps 5 years, refreshes the last 10 days" — the policy as Power BI's dialog words it. */
+function refreshPolicyText(rp) {
+  const span = (n, unit) => n == null || !unit ? '' : `${n} ${unit}${n === 1 ? '' : 's'}`;
+  const parts = [];
+  const keep = span(rp.rollingWindowPeriods, rp.rollingWindowGranularity);
+  const recent = span(rp.incrementalPeriods, rp.incrementalGranularity);
+  if (keep) parts.push(`keeps ${keep}`);
+  if (recent) parts.push(`refreshes the last ${recent}`);
+  if (rp.incrementalPeriodsOffset) parts.push(`offset ${rp.incrementalPeriodsOffset}`);
+  if (String(rp.mode).toLowerCase() === 'hybrid') parts.push('newest data in DirectQuery (hybrid)');
+  if (rp.pollingExpression) parts.push('only changed periods (detect data changes)');
+  return parts.join(', ');
 }
 
 /* Classify a table's "kind" for display (M / Calculated / Calc Group / Auto Date / Date Template) */
@@ -1933,6 +2034,9 @@ function parseTmslModel(bim) {
         // Only a calculated column carries DAX; a plain data column's `expression` is absent.
         calcDax: (c.type === 'calculated' || c.type === 'calculatedTableColumn')
           ? tmslText(c.expression).trim() : '',
+        alternateOf: c.alternateOf ? { summarization: c.alternateOf.summarization || '',
+          baseColumn: c.alternateOf.baseColumn || '', baseTable: c.alternateOf.baseTable || '' } : null,
+        settings: Object.fromEntries(COLUMN_SETTINGS.filter(k => c[k] != null && c[k] !== '').map(k => [k, String(c[k])])),
       });
     }
 
@@ -2008,6 +2112,13 @@ function parseTmslModel(bim) {
       partitionSource,
       mode: (part && part.mode) || 'import',
       partitionKind,
+      partitions: (t.partitions || []).filter(Boolean).map(pt => {
+        const ps = pt.source || {};
+        return { name: pt.name || '', kind: ps.type || '', mode: pt.mode || '',
+          source: tmslText(ps.expression || ps.query || '').trim(),
+          entityName: ps.entityName || '', schemaName: ps.schemaName || '', expressionSource: ps.expressionSource || '' };
+      }),
+      refreshPolicy: t.refreshPolicy ? normaliseRefreshPolicy(t.refreshPolicy) : null,
       hierarchies,
       isHidden: !!t.isHidden,
       isPrivate: !!t.isPrivate,
@@ -2578,6 +2689,12 @@ function tableSource(t, expressions, tables) {
   if (kind === 'calc-group') return { key: 'calc:group', name: 'Calculation Groups', type: 'other', server: 'DAX-defined' };
   if (kind === 'auto-date' || kind === 'date-template') return { key: 'auto-date', name: 'Auto Date Tables', type: 'other', server: 'Power BI generated' };
   if (isParameterTable(t)) return { key: 'parameters', name: 'Loaded Parameters', type: 'other', server: 'Parameters with Enable load' };
+  const ent = (t.partitions || []).find(p => p.kind === 'entity');
+  if (t.partitionKind === 'entity' && ent && ent.expressionSource && expressions[ent.expressionSource]) {
+    const info = fromM(inlineMParameters(expressions[ent.expressionSource].sourceM, expressions, tables));
+    info.viaExpression = ent.expressionSource;
+    return info;
+  }
   return detectSource(t.partitionSource, expressions, tables);
 }
 
@@ -2807,6 +2924,11 @@ function fromM(mCode, keyPrefix, nameOverride) {
         server: db ? `${server} / ${db}` : server,
       };
     }
+  }
+  // Direct Lake on OneLake: the shared expression opens the lakehouse or warehouse by its OneLake URL.
+  const onelake = mCode.match(/AzureStorage\.DataLake\s*\(\s*"(https:\/\/[^"]*onelake[^"]*)"/i);
+  if (onelake) {
+    return { key: keyPrefix || 'onelake:' + onelake[1].toLowerCase(), name: nameOverride || 'OneLake', type: 'onelake', server: onelake[1] };
   }
   if (/SharePoint\./.test(mCode)) {
     const m = mCode.match(/SharePoint\.\w+\s*\(\s*"([^"]+)"/);
@@ -4968,7 +5090,15 @@ function renderTableDetail() {
     if (!measByFolder[f]) measByFolder[f] = [];
     measByFolder[f].push(m);
   }
-  const partitionLabel = (kind === 'calculated') ? 'Definition (DAX)'
+  const parts = t.partitions || [];
+  const isEntity = t.partitionKind === 'entity';
+  const showPartitions = parts.length > 1 || isEntity;
+  const rp = t.refreshPolicy || null;
+  const partSummary = p => p.kind === 'entity'
+    ? `${esc(entitySourceText(p) || 'entity')}${p.expressionSource ? ` <span style="color:var(--text-3)">via ${esc(p.expressionSource)}</span>` : ''}`
+    : `<span style="font-family:var(--mono);color:var(--text-2)">${esc((p.source.split('\n').find(l => l.trim()) || '').trim().slice(0, 90))}</span>`;
+  const partitionLabel = isEntity ? 'Partition (entity)'
+                       : (kind === 'calculated') ? 'Definition (DAX)'
                        : (kind === 'auto-date' || kind === 'date-template') ? 'Definition (auto-generated DAX)'
                        : 'Partition (M code)';
   const kindBadgeColor = (kind === 'calculated' || kind === 'auto-date' || kind === 'date-template') ? 'dataverse'
@@ -5000,6 +5130,8 @@ function renderTableDetail() {
         ${persps.length ? `<div class="detail-meta-item"><span class="dot green"></span> in perspective${persps.length===1?'':'s'} ${persps.map(p => esc(p.name)).join(', ')}</div>` : ''}
         ${t.calcItems && t.calcItems.length ? `<div class="detail-meta-item"><span class="dot purple"></span> ${t.calcItems.length} calc items</div>` : ''}
         ${t.calcGroupPrecedence != null ? `<div class="detail-meta-item"><span class="dot yellow"></span> precedence: <code>${esc(t.calcGroupPrecedence)}</code></div>` : ''}
+        ${rp ? `<div class="detail-meta-item"><span class="dot yellow"></span> incremental refresh</div>` : ''}
+        ${parts.length > 1 ? `<div class="detail-meta-item"><span class="dot yellow"></span> ${parts.length} partitions</div>` : ''}
         ${(kind === 'auto-date' || kind === 'date-template') && autoDateSourceFor(t.name) ? `<div class="detail-meta-item" style="background:var(--purple-light);padding:3px 8px;border-radius:4px"><span style="color:var(--purple);font-weight:600">Generated for</span> <span style="font-family:var(--mono)">${esc(autoDateSourceFor(t.name))}</span></div>` : ''}
         <div class="detail-meta-item"><span class="dot green"></span> mode: <code>${esc(t.mode)}</code></div>
       </div>
@@ -5021,7 +5153,7 @@ function renderTableDetail() {
                 <td style="color:var(--text-2)">${esc(c.sourceColumn||'—')}</td>
                 <td style="color:var(--text-2)">${esc(c.displayFolder||'')}</td>
                 <td style="color:var(--text-2)">${esc(c.summarizeBy||'')}</td>
-                <td>${c.isHidden?'<span class="flag hidden">hidden</span>':''}${c.sortByColumn?` <span class="flag">sort: ${esc(c.sortByColumn)}</span>`:''}</td>
+                <td>${c.isHidden?'<span class="flag hidden">hidden</span>':''}${c.sortByColumn?` <span class="flag">sort: ${esc(c.sortByColumn)}</span>`:''}${c.alternateOf ? ` <span class="flag" title="Aggregation: answers queries for the detail data">agg: ${esc(c.alternateOf.summarization || 'alternate')} of ${esc(c.alternateOf.baseColumn || c.alternateOf.baseTable || '?')}</span>` : ''}${Object.entries(c.settings || {}).map(([k, v]) => ` <span class="flag" title="${esc(k)}">${esc(k === 'dataCategory' ? v : `${k.replace(/Behavior$/, '')}: ${v}`)}</span>`).join('')}</td>
               </tr>
             `;}).join('')}
           </tbody>
@@ -5147,6 +5279,24 @@ function renderTableDetail() {
             <pre class="m-code">${esc(s.expr)}</pre>
           </div>
         `).join('')}
+      </div>
+    </div>
+    ` : ''}
+
+    ${showPartitions || rp ? `
+    <div class="subsection">
+      <div class="subsection-header open"><span class="arrow">▶</span>Storage &amp; refresh${parts.length > 1 ? ` <span class="pill">${parts.length} partitions</span>` : ''}</div>
+      <div class="subsection-body">
+        ${rp ? `<div style="margin-bottom:10px"><strong>Incremental refresh:</strong> ${esc(refreshPolicyText(rp) || rp.policyType)}</div>` : ''}
+        ${showPartitions ? `
+        <table class="columns-table">
+          <thead><tr><th>Partition</th><th>Kind</th><th>Mode</th><th>Source</th></tr></thead>
+          <tbody>
+            ${parts.map(p => `<tr><td style="font-family:var(--mono)">${esc(p.name)}</td><td>${esc(p.kind)}</td><td><code>${esc(p.mode || t.mode)}</code></td><td>${partSummary(p)}</td></tr>`).join('')}
+          </tbody>
+        </table>` : ''}
+        ${rp && rp.sourceExpression ? `<div style="margin:10px 0 4px;color:var(--text-2);font-size:12px">Each refresh window's query (the policy's source expression):</div><pre class="m-code">${esc(rp.sourceExpression)}</pre>` : ''}
+        ${rp && rp.pollingExpression ? `<div style="margin:10px 0 4px;color:var(--text-2);font-size:12px">Change detection (polling expression):</div><pre class="m-code">${esc(rp.pollingExpression)}</pre>` : ''}
       </div>
     </div>
     ` : ''}
@@ -6309,6 +6459,16 @@ function renderNotes() {
       <li>From <code>model.bim</code>: <code>roles[].tablePermissions[].filterExpression</code>, <code>functions[]</code> (with <code>description</code>) and <code>perspectives[].tables[]</code>, to the same shapes.</li>
     </ul>
 
+    <h3>3.7 Storage: partitions, Direct Lake, incremental refresh, aggregations</h3>
+    <ul>
+      <li><strong>Partitions</strong> — every <code>partition Name = kind</code> block is read on its own (kind, <code>mode:</code>, source). The first still stands for the table where one source is wanted (source detection, usage); a table with more than one — incremental refresh, hybrid, or a Direct Lake table over several sources — lists them all under <em>Storage &amp; refresh</em> in its detail and in the export.</li>
+      <li><strong>Direct Lake / entity partitions</strong> — <code>partition X = entity</code> with <code>mode: directLake</code> and a <code>source</code> block of <code>entityName:</code>, <code>schemaName:</code> and <code>expressionSource:</code>. There's no M to read, so the table's source is the shared expression it names (a SQL endpoint, or OneLake for Direct Lake on OneLake) and the detail shows <code>entity: sales (dbo) via DatabaseQuery</code>. Before, a TMDL Direct Lake table showed no source at all.</li>
+      <li><strong>Incremental refresh</strong> — the table's <code>refreshPolicy</code> block (<code>rollingWindowPeriods</code> / <code>Granularity</code>, <code>incrementalPeriods</code> / <code>Granularity</code>, <code>incrementalPeriodsOffset</code>, <code>mode: hybrid</code>, and the <code>sourceExpression</code> / <code>pollingExpression</code> M), worded the way Power BI's dialog does: "keeps 5 years, refreshes the last 10 days". Shown with both M blocks in the table's detail and in the export.</li>
+      <li><strong>Aggregations</strong> — a column's <code>alternateOf</code> (<code>summarization</code>, <code>baseColumn</code> or <code>baseTable</code>) is flagged <em>agg: sum of Sales.Amount</em> in the columns table and noted in the export.</li>
+      <li><strong>Column settings</strong> — <code>dataCategory</code>, <code>encodingHint</code>, and the text indexing previewed in September 2026 (<code>stringIndexingBehavior</code>, <code>fullTextIndexingBehavior</code>) are flagged as written. Microsoft named the indexing properties in the release notes but hadn't documented where they sit; they're read on columns.</li>
+      <li>From <code>model.bim</code>: <code>partitions[]</code> (with <code>source.entityName</code> / <code>schemaName</code> / <code>expressionSource</code>), <code>refreshPolicy</code> and <code>columns[].alternateOf</code>, to the same shapes.</li>
+    </ul>
+
     <h2>4. Source detection — connector patterns</h2>
     <table>
       <thead><tr><th>Connector</th><th>M pattern matched</th><th>Type</th></tr></thead>
@@ -6321,6 +6481,7 @@ function renderNotes() {
         <tr><td>Excel</td><td><code>Excel.Workbook(File.Contents("path"))</code></td><td>excel</td></tr>
         <tr><td>Web / API</td><td><code>Web.Contents / Json.Document / OData.Feed("url")</code></td><td>api</td></tr>
         <tr><td>Analysis Services / Power BI semantic model</td><td><code>AnalysisServices.Databases("powerbi://...") / PowerBI.Datasets</code> — a live/DirectQuery connection to another model</td><td>analysis-services</td></tr>
+        <tr><td>OneLake (Direct Lake on OneLake)</td><td><code>AzureStorage.DataLake("https://onelake.dfs.fabric.microsoft.com/…")</code> in the shared expression an entity partition names</td><td>onelake</td></tr>
         <tr><td>PostgreSQL / MySQL</td><td><code>PostgreSQL.Database / MySQL.Database</code></td><td>other</td></tr>
         <tr><td>Computed</td><td>No connector and no upstream table, but the query builds its own rows (<code>#table</code>, <code>Table.FromValue</code>, <code>List.Dates/DateTimes/Times/Durations/Numbers/Generate</code> — including Microsoft's recommended M date table, <code>List.Dates</code> then <code>Table.FromList</code>) — grouped as "Computed (no external source)" rather than Unknown</td><td>other</td></tr>
       </tbody>
@@ -7427,6 +7588,12 @@ function buildMarkdownExport(o) {
       push(`### ${t.name}`, '');
       push(`- **Kind:** ${kind}${flags.length ? ` _(${flags.join(', ')})_` : ''}`);
       if (src) push(`- **Source:** ${src.name} (${src.type})`);
+      if (t.mode && t.mode !== 'import') push(`- **Storage mode:** ${t.mode}`);
+      const parts = t.partitions || [];
+      if (parts.length > 1 || t.partitionKind === 'entity') {
+        push(`- **Partitions:** ${parts.map(p => `${p.name} (${[p.kind, p.mode, p.kind === 'entity' ? entitySourceText(p) + (p.expressionSource ? ` via ${p.expressionSource}` : '') : ''].filter(Boolean).join(', ')})`).join('; ')}`);
+      }
+      if (t.refreshPolicy) push(`- **Incremental refresh:** ${refreshPolicyText(t.refreshPolicy) || t.refreshPolicy.policyType}`);
       if (t.description) push(`- **Description:** ${mdCell(t.description)}`);
       if (t.hierarchies && t.hierarchies.length) push(`- **Hierarchies:** ${t.hierarchies.join(', ')}`);
       for (const cal of (t.calendars || [])) {
@@ -7442,6 +7609,8 @@ function buildMarkdownExport(o) {
           if (c.isHidden) notes.push('hidden');
           if (o.unused && usageStatus(`${t.name}.${c.name}`) === 'unused') notes.push('unused');
           if (c.sortByColumn) notes.push(`sortBy: ${c.sortByColumn}`);
+          if (c.alternateOf) notes.push(`aggregation: ${c.alternateOf.summarization || 'alternate'} of ${c.alternateOf.baseColumn || c.alternateOf.baseTable}`);
+          for (const [k, v] of Object.entries(c.settings || {})) notes.push(`${k}: ${v}`);
           push(`| ${mdCell(c.name)} | ${mdCell(c.dataType || '')} | ${c.calcDax ? 'yes' : ''} | ${mdCell(c.displayFolder || '')} | ${mdCell(notes.join(', '))} |`);
         }
         push('');
