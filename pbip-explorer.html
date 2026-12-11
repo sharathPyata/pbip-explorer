@@ -723,6 +723,10 @@ tr.row-unused td:first-child { font-style: italic; }
 .measure-item.is-unused { opacity: 0.75; border-left-color: #c4d1c8; }
 .measure-item.is-structural { border-left-color: #b8c4be; }
 .measure-item.is-role { border-left-color: var(--pink); }
+.dev-file { margin: 4px 0; }
+.dev-file summary { cursor: pointer; font-family: var(--mono); font-size: 12px; }
+.dev-file pre { margin-top: 6px; }
+.notice-warn { color: var(--orange); }
 
 .usage-toolbar {
   display: flex; gap: 10px; align-items: center;
@@ -1264,6 +1268,7 @@ const App = {
     searchTerm: '',
     showHidden: false,    // include hidden / LocalDateTable_* / DateTableTemplate* in displays?
     exportOpts: {         // which sections the Export (Markdown) tab includes
+      devFiles: true,     // saved DAX queries, TMDL scripts, Copilot instructions
       summary: true, sources: true, parameters: true, tables: true, measures: true, functions: true, calcGroups: true,
       relationships: true, roles: true, perspectives: true, translations: true, pages: true, unused: true,
       includeM: true, includeHidden: false, aiPreamble: false,
@@ -3695,6 +3700,56 @@ function parseFunctions(text) {
   return out;
 }
 
+/* The semantic model folder's developer files — what Desktop saves beside the model definition:
+     DAXQueries/<tab>.dax          DAX query view tabs (.pbi/daxQueries.json: their order)
+     TMDLScripts/<tab>.tmdl        TMDL view script tabs (.pbi/tmdlscripts.json: their order)
+     Copilot/                      "Prep data for AI": Instructions/instructions.md, verified
+                                   answers under VerifiedAnswers/definitions/, examplePrompts.json
+     .pbi/unappliedChanges.json    Power Query edits saved with "Apply later"
+     .platform                     the Fabric item's type, display name and logicalId
+   Microsoft documents the first two and the .pbi files; the Copilot folder's layout is read as
+   Desktop writes it, loosely: a file that isn't there or doesn't parse is skipped. */
+async function parseModelDevFiles(byPath, smRoot) {
+  const keys = Object.keys(byPath).filter(k => k.startsWith(`${smRoot}/`));
+  const text = async k => { try { return normTmdl(await byPath[k].text()); } catch (e) { return ''; } };
+  const json = async k => { if (!byPath[k]) return null; try { return JSON.parse(await text(k)); } catch (e) { return null; } };
+  // A tab folder: one file per tab, named for the tab, in the order the .pbi settings file gives.
+  const tabs = async (folder, ext, settingsFile) => {
+    const re = new RegExp(`^${escRe(`${smRoot}/${folder}/`)}([^/]+)\\.${ext}$`, 'i');
+    const found = keys.map(k => [k, (k.match(re) || [])[1]]).filter(([, n]) => n);
+    const out = await Promise.all(found.map(async ([k, name]) => ({ name, text: (await text(k)).trim() })));
+    const settings = await json(`${smRoot}/.pbi/${settingsFile}`);
+    const order = (settings && Array.isArray(settings.tabOrder)) ? settings.tabOrder.map(String) : [];
+    const rank = n => { const i = order.indexOf(n); return i < 0 ? 1e9 : i; };
+    return out.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+  };
+  const daxQueries = await tabs('DAXQueries', 'dax', 'daxQueries.json');
+  const tmdlScripts = await tabs('TMDLScripts', 'tmdl', 'tmdlscripts.json');
+
+  let copilot = null;
+  const cpPrefix = `${smRoot}/Copilot/`;
+  const cpKeys = keys.filter(k => k.startsWith(cpPrefix));
+  if (cpKeys.length) {
+    const instrKey = cpKeys.find(k => /\/Instructions\/[^/]+\.md$/i.test(k));
+    const prompts = await json(`${cpPrefix}examplePrompts.json`);
+    const promptList = [].concat((prompts && (prompts.examplePrompts || prompts.prompts)) || (Array.isArray(prompts) ? prompts : []))
+      .map(x => typeof x === 'string' ? x : x && (x.prompt || x.text || x.question || x.displayName)).filter(x => typeof x === 'string');
+    copilot = {
+      instructions: instrKey ? (await text(instrKey)).trim() : '',
+      verifiedAnswers: cpKeys.filter(k => /\/VerifiedAnswers\/definitions\/.+/i.test(k)).length,
+      examplePrompts: promptList,
+      hasSchema: cpKeys.some(k => /\/Copilot\/schema\.json$/i.test(k)),
+      files: cpKeys.length,
+    };
+  }
+  const unapplied = !!byPath[`${smRoot}/.pbi/unappliedChanges.json`];
+  const plat = await json(`${smRoot}/.platform`);
+  const meta = (plat && plat.metadata) || {};
+  const platform = plat ? { type: meta.type || '', displayName: meta.displayName || '', description: meta.description || '',
+    logicalId: (plat.config && plat.config.logicalId) || '' } : null;
+  return { daxQueries, tmdlScripts, copilot, unappliedChanges: unapplied, platform };
+}
+
 async function parseRolesFolder(byPath, smRoot) {
   const re = new RegExp(`^${escRe(smRoot)}/definition/roles/.+\\.tmdl$`);
   const paths = Object.keys(byPath).filter(k => re.test(k));
@@ -4853,6 +4908,7 @@ async function loadProject(byPath, project) {
   // does. A column used only by an RLS filter, or a measure exposed only through a
   // perspective, was being reported as unused — a false positive that invites deleting
   // something load-bearing. Both live in their own TMDL sub-folders.
+  App.state.devFiles = await parseModelDevFiles(byPath, smRoot);
   setLoadingText('Parsing roles and perspectives…');
   App.state.functions = isTmsl
     ? tmsl.functions
@@ -5071,6 +5127,9 @@ function renderOverview() {
   if (ann.PBIDesktopVersion) meta.push(`<span><strong>Power BI Desktop:</strong> ${esc(ann.PBIDesktopVersion)}</span>`);
   if (ann.__PBI_TimeIntelligenceEnabled) meta.push(`<span><strong>Time intelligence:</strong> ${annIsTrue(ann.__PBI_TimeIntelligenceEnabled) ? 'enabled' : 'disabled'}</span>`);
   if (ann.PBI_ProTooling) meta.push(`<span><strong>Tooling:</strong> <code>${esc(ann.PBI_ProTooling)}</code></span>`);
+  const dev = App.state.devFiles;
+  if (dev && dev.unappliedChanges) meta.push(`<span class="notice-warn"><strong>Unapplied Power Query changes:</strong> saved with "Apply later" (<code>.pbi/unappliedChanges.json</code>) — the queries shown here are the applied ones, and Desktop still has edits waiting</span>`);
+  if (dev && dev.platform && dev.platform.logicalId) meta.push(`<span><strong>Fabric item:</strong> ${esc(dev.platform.displayName || '')} <span style="color:var(--text-3)">(${esc(dev.platform.type || 'SemanticModel')}, logicalId <code>${esc(dev.platform.logicalId)}</code>)</span></span>`);
   // Security roles (with the tables each filters), perspectives (with their size) and DAX functions.
   const roles = App.state.roles || [], perspectives = App.state.perspectives || [], functions = App.state.functions || [];
   const upTo = (names, n) => names.slice(0, n).join(', ') + (names.length > n ? `, and ${names.length - n} more` : '');
@@ -5128,11 +5187,35 @@ function renderOverview() {
     <div class="card" style="padding:0">${kindHtml || '<div class="card-body" style="padding:16px;color:var(--text-3);font-style:italic">No tables to classify</div>'}</div>
     <div class="section-title">Data Sources</div>
     ${sourcesHtml || '<div class="card"><div class="card-body" style="color:var(--text-3);font-style:italic">No sources detected</div></div>'}
+    ${devFilesHtml()}
   `;
   c.querySelectorAll('.tile[data-goto]').forEach(el => {
     const goto = el.dataset.goto;
     if (goto) { el.style.cursor='pointer'; el.onclick = () => switchView(goto); }
   });
+}
+
+/* The model's saved DAX queries, TMDL scripts and Copilot setup, each opening to its text. */
+function devFilesHtml() {
+  const dev = App.state.devFiles;
+  if (!dev) return '';
+  const block = (title, items, lang) => items.length ? `
+    <div class="card"><div class="card-header"><div class="card-title">${title} <span style="color:var(--text-3);font-family:var(--mono);font-size:12px">${items.length}</span></div></div>
+      <div class="card-body">${items.map(it => `
+        <details class="dev-file"><summary>${esc(it.name)}</summary><pre class="${lang === 'dax' ? 'measure-dax' : 'm-code'}">${esc(it.text)}</pre></details>`).join('')}
+      </div></div>` : '';
+  const cp = dev.copilot;
+  const copilot = cp ? `
+    <div class="card"><div class="card-header"><div class="card-title">Copilot: prep data for AI</div></div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:6px">
+        <span><strong>AI instructions:</strong> ${cp.instructions ? `${cp.instructions.length.toLocaleString()} characters` : 'none'}</span>
+        <span><strong>Verified answers:</strong> ${cp.verifiedAnswers}</span>
+        ${cp.examplePrompts.length ? `<span><strong>Example prompts:</strong> ${cp.examplePrompts.map(esc).join(' · ')}</span>` : ''}
+        ${cp.hasSchema ? '<span><strong>AI data schema:</strong> set (which fields Copilot sees)</span>' : ''}
+        ${cp.instructions ? `<details class="dev-file"><summary>Instructions</summary><pre class="m-code" style="white-space:pre-wrap">${esc(cp.instructions)}</pre></details>` : ''}
+      </div></div>` : '';
+  const body = block('Saved DAX queries', dev.daxQueries, 'dax') + block('TMDL scripts', dev.tmdlScripts, 'tmdl') + copilot;
+  return body ? `<div class="section-title">Developer files</div>${body}` : '';
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -6697,6 +6780,10 @@ function renderNotes() {
 │   ├── definition.pbir                    ← its model: byPath (a folder) or byConnection (live)
 │   └── report.json                        ← pages, visuals, field projections, filters
 └── MyReport.SemanticModel/
+    ├── DAXQueries/*.dax                   ← saved DAX query view tabs (2.2; Overview → Developer files)
+    ├── TMDLScripts/*.tmdl                 ← saved TMDL view scripts
+    ├── Copilot/                           ← prep data for AI: instructions, verified answers
+    ├── .pbi/unappliedChanges.json         ← Power Query edits saved with "Apply later"
     └── definition/
         ├── model.tmdl                     ← top-level: culture, annotations, ref tables
         ├── expressions.tmdl               ← shared Power Query expressions (connections)
@@ -6713,6 +6800,14 @@ function renderNotes() {
       <li><strong>Paired by the report's own link.</strong> <code>definition.pbir</code> → <code>datasetReference.byPath.path</code> is resolved relative to the report folder (<code>..</code> climbs; matched case-insensitively, as Windows paths are). Only <code>definition.pbir</code> counts; alternates such as <code>definition-liveConnect.pbir</code> are ignored, as Fabric Git ignores them. A report without a <code>definition.pbir</code> pairs with the folder's only model. A live connection (<code>byConnection</code>) names its model in the connection string's <code>initial catalog</code>; Fabric Git writes one even when that model is in the same export (microsoft/fabric-toolbox's <code>FCA_Core_Report</code> → <code>FCA_Core_SM</code>), so the report pairs with the model here of that name — its folder's, or the <code>displayName</code> in its <code>.platform</code> — when exactly one matches. The Overview then says the report is live-connected and was paired by name.</li>
       <li><strong>A report whose model isn't here opens on its own.</strong> Live-connected to a model in the service, or a <code>byPath</code> model folder that wasn't dropped: its pages, visuals, bookmarks and report-level measures all load. The Overview shows the connection (workspace, model, semantic model ID from <code>semanticmodelid</code> or <code>pbiModelDatabaseName</code>); Sources, Tables and Relationships say where the model is; Measures lists the report's own measures; and Unused becomes <strong>Fields used</strong> — every model field the report depends on, from structured bindings only (a stale <code>queryRef</code> name, with no model to check it against, would be listed as a field that doesn't exist). The export follows suit.</li>
       <li><strong>One project loads straight away; several always ask.</strong> The picker lists every model shared by several reports as <em>All N reports on Model</em> first — pages from all of them, with each page's name prefixed by its report and field usage pooled, so the Unused tab means unused by every report — then each report with its model (the one a <code>.pbip</code> opens first), then models no report uses.</li>
+    </ul>
+
+    <h3>2.2 Developer files: DAX queries, TMDL scripts, Copilot, unapplied changes</h3>
+    <ul>
+      <li><strong>Saved DAX queries</strong> — <code>DAXQueries/&lt;tab&gt;.dax</code>, one file per DAX query view tab, in the order <code>.pbi/daxQueries.json</code>'s <code>tabOrder</code> gives. <strong>TMDL scripts</strong> — <code>TMDLScripts/&lt;tab&gt;.tmdl</code>, ordered by <code>.pbi/tmdlscripts.json</code>. Both are listed under <em>Developer files</em> in the Overview, each opening to its text, and copied into the export. They're scratch work, not part of the model, so they don't count toward usage.</li>
+      <li><strong>Copilot</strong> — the <code>Copilot/</code> folder "Prep data for AI" writes: <code>Instructions/instructions.md</code> (shown in full), verified answers under <code>VerifiedAnswers/definitions/</code> (counted), <code>examplePrompts.json</code> and <code>schema.json</code>. Microsoft hasn't documented these files' contents, so they're read loosely and anything unexpected is skipped.</li>
+      <li><strong>Unapplied changes</strong> — <code>.pbi/unappliedChanges.json</code> means Power Query edits were saved with "Apply later": the Overview warns that the M shown is the applied version.</li>
+      <li><strong>Fabric item</strong> — the model's <code>.platform</code> <code>displayName</code>, <code>type</code> and <code>logicalId</code>, shown in the Overview.</li>
     </ul>
 
     <h2>3. TMDL parsing — edge cases covered</h2>
@@ -8239,6 +8334,22 @@ function buildMarkdownExport(o) {
     push(`**Unused measures (${uMeas.length}):** ${uMeas.length ? uMeas.join(', ') : '_none_'}`, '');
   }
 
+  // ── Developer files — saved DAX queries, TMDL scripts, Copilot instructions ──
+  const dev = s.devFiles;
+  if (o.devFiles && !s.reportOnly && dev && (dev.daxQueries.length || dev.tmdlScripts.length || dev.copilot || dev.unappliedChanges)) {
+    push('## Developer files', '');
+    if (dev.unappliedChanges) push('_Power Query has unapplied changes ("Apply later"): the queries here are the applied ones._', '');
+    for (const q of dev.daxQueries) push(`### DAX query: ${q.name}`, '', '```dax', q.text, '```', '');
+    for (const q of dev.tmdlScripts) push(`### TMDL script: ${q.name}`, '', '```tmdl', q.text, '```', '');
+    if (dev.copilot) {
+      const cp = dev.copilot;
+      push('### Copilot: prep data for AI', '', `- **Verified answers:** ${cp.verifiedAnswers}`);
+      if (cp.examplePrompts.length) push(`- **Example prompts:** ${cp.examplePrompts.join(' · ')}`);
+      push('');
+      if (cp.instructions) push('**AI instructions:**', '', '```markdown', cp.instructions, '```', '');
+    }
+  }
+
   return L.join('\n');
 }
 
@@ -8248,6 +8359,7 @@ const EXPORT_SECTIONS = [
   ['relationships', 'Relationships'], ['roles', 'Security roles'], ['perspectives', 'Perspectives'],
   ['translations', 'Translations'],
   ['pages', 'Report pages'], ['unused', 'Unused'],
+  ['devFiles', 'Developer files'],
 ];
 const EXPORT_DETAILS = [
   ['includeM', 'Include M / Power Query code'], ['includeHidden', 'Include hidden tables'],
