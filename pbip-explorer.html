@@ -4685,29 +4685,6 @@ function modelMissingHtml(what, tail) {
 }
 
 /* Overview of a report-only project: the connection, then what the report itself holds. */
-/* The model's saved DAX queries, TMDL scripts and Copilot setup, each opening to its text. */
-function devFilesHtml() {
-  const dev = App.state.devFiles;
-  if (!dev) return '';
-  const block = (title, items, lang) => items.length ? `
-    <div class="card"><div class="card-header"><div class="card-title">${title} <span style="color:var(--text-3);font-family:var(--mono);font-size:12px">${items.length}</span></div></div>
-      <div class="card-body">${items.map(it => `
-        <details class="dev-file"><summary>${esc(it.name)}</summary><pre class="${lang === 'dax' ? 'measure-dax' : 'm-code'}">${esc(it.text)}</pre></details>`).join('')}
-      </div></div>` : '';
-  const cp = dev.copilot;
-  const copilot = cp ? `
-    <div class="card"><div class="card-header"><div class="card-title">Copilot: prep data for AI</div></div>
-      <div class="card-body" style="display:flex;flex-direction:column;gap:6px">
-        <span><strong>AI instructions:</strong> ${cp.instructions ? `${cp.instructions.length.toLocaleString()} characters` : 'none'}</span>
-        <span><strong>Verified answers:</strong> ${cp.verifiedAnswers}</span>
-        ${cp.examplePrompts.length ? `<span><strong>Example prompts:</strong> ${cp.examplePrompts.map(esc).join(' · ')}</span>` : ''}
-        ${cp.hasSchema ? '<span><strong>AI data schema:</strong> set (which fields Copilot sees)</span>' : ''}
-        ${cp.instructions ? `<details class="dev-file"><summary>Instructions</summary><pre class="m-code" style="white-space:pre-wrap">${esc(cp.instructions)}</pre></details>` : ''}
-      </div></div>` : '';
-  const body = block('Saved DAX queries', dev.daxQueries, 'dax') + block('TMDL scripts', dev.tmdlScripts, 'tmdl') + copilot;
-  return body ? `<div class="section-title">Developer files</div>${body}` : '';
-}
-
 function renderReportOnlyOverview(c) {
   const s = App.state, cn = s.connection || {};
   const visuals = s.pages.reduce((n, p) => n + p.visuals.length, 0);
@@ -4820,6 +4797,29 @@ function renderOverview() {
     const goto = el.dataset.goto;
     if (goto) { el.style.cursor='pointer'; el.onclick = () => switchView(goto); }
   });
+}
+
+/* The model's saved DAX queries, TMDL scripts and Copilot setup, each opening to its text. */
+function devFilesHtml() {
+  const dev = App.state.devFiles;
+  if (!dev) return '';
+  const block = (title, items, lang) => items.length ? `
+    <div class="card"><div class="card-header"><div class="card-title">${title} <span style="color:var(--text-3);font-family:var(--mono);font-size:12px">${items.length}</span></div></div>
+      <div class="card-body">${items.map(it => `
+        <details class="dev-file"><summary>${esc(it.name)}</summary><pre class="${lang === 'dax' ? 'measure-dax' : 'm-code'}">${esc(it.text)}</pre></details>`).join('')}
+      </div></div>` : '';
+  const cp = dev.copilot;
+  const copilot = cp ? `
+    <div class="card"><div class="card-header"><div class="card-title">Copilot: prep data for AI</div></div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:6px">
+        <span><strong>AI instructions:</strong> ${cp.instructions ? `${cp.instructions.length.toLocaleString()} characters` : 'none'}</span>
+        <span><strong>Verified answers:</strong> ${cp.verifiedAnswers}</span>
+        ${cp.examplePrompts.length ? `<span><strong>Example prompts:</strong> ${cp.examplePrompts.map(esc).join(' · ')}</span>` : ''}
+        ${cp.hasSchema ? '<span><strong>AI data schema:</strong> set (which fields Copilot sees)</span>' : ''}
+        ${cp.instructions ? `<details class="dev-file"><summary>Instructions</summary><pre class="m-code" style="white-space:pre-wrap">${esc(cp.instructions)}</pre></details>` : ''}
+      </div></div>` : '';
+  const body = block('Saved DAX queries', dev.daxQueries, 'dax') + block('TMDL scripts', dev.tmdlScripts, 'tmdl') + copilot;
+  return body ? `<div class="section-title">Developer files</div>${body}` : '';
 }
 
 /* ═══════════════════════════════════════════════════════════════
