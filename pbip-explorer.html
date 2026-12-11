@@ -1240,7 +1240,8 @@ const App = {
     pages: [],            // [{name, displayName, visuals:[{type, fields:[]}]}]
     modelAnnotations: {}, // raw annotations from model.tmdl / model.bim
     modelFormat: '',      // 'TMDL' (definition/*.tmdl) or 'TMSL' (model.bim)
-    roles: [],            // [{name, modelPermission, tablePermissions:[{table, dax}]}] from roles/*.tmdl
+    roles: [],            // [{name, modelPermission, tablePermissions:[{table, dax, metadataPermission, columnPermissions:[{column, permission}]}], members:[{name, kind}]}] from roles/*.tmdl
+    cultures: [],         // [{name, translations:[{kind, table, name, caption, description, displayFolder}]}] from cultures/*.tmdl
     perspectives: [],     // [{name, members:[{kind, table, name}]}] from perspectives/*.tmdl
     functions: [],        // [{name, dax, description}] DAX user-defined functions from functions.tmdl
     reportMeasures: [],   // report-level measures (PBIR reportExtensions.json, legacy config.modelExtensions)
@@ -1261,7 +1262,7 @@ const App = {
     showHidden: false,    // include hidden / LocalDateTable_* / DateTableTemplate* in displays?
     exportOpts: {         // which sections the Export (Markdown) tab includes
       summary: true, sources: true, parameters: true, tables: true, measures: true, functions: true, calcGroups: true,
-      relationships: true, roles: true, perspectives: true, pages: true, unused: true,
+      relationships: true, roles: true, perspectives: true, translations: true, pages: true, unused: true,
       includeM: true, includeHidden: false, aiPreamble: false,
     },
   },
@@ -1375,6 +1376,22 @@ function roleFiltersOn(tableName) {
     for (const tp of (role.tablePermissions || [])) if (tp.dax && String(tp.table).toLowerCase() === want) out.push({ role, dax: tp.dax });
   }
   return out;
+}
+/* Object-level security on a table: { table: [roles hiding the whole table], columns: Map(column
+   lower-cased → [roles hiding it]) } — names compared case-insensitively, as the engine does. */
+function olsOn(tableName) {
+  const want = String(tableName).toLowerCase(), table = [], columns = new Map();
+  for (const role of (App.state.roles || [])) {
+    for (const h of roleHides(role)) {
+      if (String(h.table).toLowerCase() !== want) continue;
+      if (!h.column) table.push(role.name);
+      else {
+        const k = String(h.column).toLowerCase();
+        columns.set(k, [...(columns.get(k) || []), role.name]);
+      }
+    }
+  }
+  return { table, columns };
 }
 /* Perspectives that expose a table's fields, with how many of them: [{ name, count }]. */
 function perspectivesWith(tableName) {
@@ -2052,9 +2069,44 @@ function parseTmslModel(bim) {
       modelPermission: r.modelPermission || '',
       // TMSL names the guarded table in the permission's own `name` property.
       tablePermissions: (r.tablePermissions || [])
-        .filter(tp => tp && tp.filterExpression)
-        .map(tp => ({ table: tp.name || tp.table || '', dax: tmslText(tp.filterExpression).trim() })),
+        .filter(tp => tp && (tp.filterExpression || tp.metadataPermission || (tp.columnPermissions || []).length))
+        .map(tp => ({
+          table: tp.name || tp.table || '', dax: tmslText(tp.filterExpression).trim(),
+          metadataPermission: tp.metadataPermission || '',
+          columnPermissions: (tp.columnPermissions || []).filter(cp => cp && cp.name)
+            .map(cp => ({ column: cp.name, permission: cp.metadataPermission || '' })),
+        })),
+      members: (r.members || []).filter(m => m && (m.memberName || m.name))
+        .map(m => ({ name: m.memberName || m.name, kind: m.identityProvider || m.memberType || '' })),
     });
+  }
+
+  // Cultures: translations.model holds the model's own captions and its tables, each with its
+  // columns, measures and hierarchies (levels inside) — the same tree TMDL writes, flattened.
+  const cultures = [];
+  for (const c of (model.cultures || [])) {
+    if (!c || !c.name) continue;
+    const out = [];
+    const add = (kind, table, name, o) => {
+      const t = { kind, table, name, caption: tmslText(o.translatedCaption).trim(),
+        description: tmslText(o.translatedDescription).trim(), displayFolder: tmslText(o.translatedDisplayFolder).trim() };
+      if (t.caption || t.description || t.displayFolder) out.push(t);
+    };
+    const tm = (c.translations && c.translations.model) || {};
+    add('model', '', tm.name || 'Model', tm);
+    for (const t of (tm.tables || [])) {
+      if (!t || !t.name) continue;
+      add('table', t.name, t.name, t);
+      for (const kind of ['columns', 'measures', 'hierarchies']) {
+        for (const o of (t[kind] || [])) {
+          if (!o || !o.name) continue;
+          const k = kind === 'hierarchies' ? 'hierarchy' : kind.slice(0, -1);
+          add(k, t.name, o.name, o);
+          if (k === 'hierarchy') for (const l of (o.levels || [])) if (l && l.name) add('level', t.name, `${o.name} / ${l.name}`, l);
+        }
+      }
+    }
+    cultures.push({ name: c.name, translations: out });
   }
 
   const perspectives = [];
@@ -2098,7 +2150,7 @@ function parseTmslModel(bim) {
   }
 
   return {
-    tables, expressions, relationships, roles, perspectives, dataSources, functions,
+    tables, expressions, relationships, roles, perspectives, dataSources, functions, cultures,
     annotations: tmslAnnotations(model.annotations),
     culture: model.culture || '',
   };
@@ -3501,30 +3553,149 @@ async function parseRolesFolder(byPath, smRoot) {
   const texts = (await Promise.all(paths.map(k => byPath[k].text().catch(() => '')))).map(normTmdl);
   const roles = [];
   for (const text of texts) {
-    const nameM = text.match(/^role\s+(.+?)\s*$/m);
-    if (!nameM) continue;
-    const role = {
-      name: unquote(nameM[1]),
-      modelPermission: (text.match(/^\tmodelPermission:\s*(\w+)/m) || [])[1] || '',
-      tablePermissions: [],
-    };
-    // `tablePermission <Table> = <DAX>` — single-line, or a multi-line body indented deeper.
-    const lines = text.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      const tp = lines[i].match(/^\ttablePermission\s+(.+?)\s*=\s*(.*)$/);
-      if (!tp) continue;
-      let dax = tp[2].trim();
-      if (!dax) {
+    const role = parseRoleTmdl(text);
+    if (role) roles.push(role);
+  }
+  return roles;
+}
+
+/* One roles/*.tmdl file. Row filters: `tablePermission <Table> = <DAX>`, single-line or a body
+   indented deeper. Object-level security sits under the permission, which then needs no filter:
+   `metadataPermission: none` hides the whole table from the role, `columnPermission <Col> = none`
+   one column. Members: `member <name>`, with `= group | user | auto | activeDirectory` for its
+   kind, or an `identityProvider =` line under it for a custom provider. */
+function parseRoleTmdl(text) {
+  const nameM = text.match(/^role\s+(.+?)\s*$/m);
+  if (!nameM) return null;
+  const role = {
+    name: unquote(nameM[1]),
+    modelPermission: (text.match(/^\tmodelPermission:\s*(\w+)/m) || [])[1] || '',
+    tablePermissions: [],
+    members: [],
+  };
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const tp = lines[i].match(/^\ttablePermission\s+(.+?)\s*(?:=\s*(.*))?$/);
+    if (tp) {
+      let dax = (tp[2] || '').trim();
+      let k = i + 1;
+      if (tp[2] !== undefined && !dax) {
         const body = [];
-        let k = i + 1;
         while (k < lines.length && (/^\t\t\t/.test(lines[k]) || !lines[k].trim())) { body.push(lines[k]); k++; }
         dax = normalizeIndent(body.join('\n')).trim();
       }
-      role.tablePermissions.push({ table: unquote(tp[1]), dax });
+      const perm = { table: unquote(tp[1]), dax, metadataPermission: '', columnPermissions: [] };
+      for (; k < lines.length && (/^\t\t/.test(lines[k]) || !lines[k].trim()); k++) {
+        const mp = lines[k].match(/^\t\tmetadataPermission:\s*(\w+)/);
+        if (mp) perm.metadataPermission = mp[1];
+        const cp = lines[k].match(/^\t\tcolumnPermission\s+(.+?)\s*=\s*(\w+)\s*$/);
+        if (cp) perm.columnPermissions.push({ column: unquote(cp[1]), permission: cp[2] });
+      }
+      role.tablePermissions.push(perm);
+      i = k - 1;
+      continue;
     }
-    roles.push(role);
+    const mem = lines[i].match(/^\tmember\s+(.+?)\s*(?:=\s*(\w+))?\s*$/);
+    if (mem) {
+      const member = { name: unquote(mem[1]), kind: mem[2] || '' };
+      for (let k = i + 1; k < lines.length && /^\t\t/.test(lines[k]); k++) {
+        const idp = lines[k].match(/^\t\tidentityProvider\s*[=:]\s*(.+?)\s*$/);
+        if (idp) member.kind = unquote(idp[1]);
+      }
+      role.members.push(member);
+    }
   }
-  return roles;
+  return role;
+}
+
+/* What a role hides through object-level security, as [{ table, column }] — column '' for a whole
+   table. A permission of `none` hides; `read` (the default) and `default` don't. */
+function roleHides(role) {
+  const out = [];
+  for (const tp of (role.tablePermissions || [])) {
+    if (String(tp.metadataPermission).toLowerCase() === 'none') out.push({ table: tp.table, column: '' });
+    for (const cp of (tp.columnPermissions || [])) {
+      if (String(cp.permission).toLowerCase() === 'none') out.push({ table: tp.table, column: cp.column });
+    }
+  }
+  return out;
+}
+
+/* cultures/*.tmdl — one culture each: `culture <name>`, then a `translations` tree of the model,
+   its tables, and their columns, measures and hierarchies (levels under hierarchies), each with
+   the `caption:` / `description:` / `displayFolder:` it translates to. The `linguisticMetadata`
+   block beside it is Q&A's synonym schema, which isn't a translation and is skipped. Returns
+   { name, translations: [{ kind, table, name, caption, description, displayFolder }] }, the model
+   itself with kind 'model' and table ''. Objects are named one level deeper than their parent,
+   whatever the indent unit, so a file indented with spaces reads the same. */
+function parseCultureTmdl(text) {
+  const nameM = text.match(/^culture\s+(.+?)\s*$/m);
+  if (!nameM) return null;
+  const culture = { name: unquote(nameM[1]), translations: [] };
+  const lines = text.split('\n');
+  // Tabs are one level each; a file indented with spaces uses its smallest indent as the unit.
+  const spaceUnit = Math.min(...lines.map(ln => (ln.match(/^ +(?=\S)/) || [''])[0].length).filter(n => n > 0), Infinity);
+  const indentOf = ln => {
+    const ws = ln.match(/^[\t ]*/)[0];
+    const spaces = (ws.match(/ /g) || []).length;
+    return ws.length - spaces + (spaces && spaceUnit !== Infinity ? Math.round(spaces / spaceUnit) : 0);
+  };
+  let inTranslations = false, tDepth = 0;
+  const stack = [];   // [{ depth, item }]
+  for (const ln of lines) {
+    if (!ln.trim()) continue;
+    const depth = indentOf(ln);
+    const body = ln.trim();
+    if (depth <= 1) {
+      inTranslations = depth === 1 && body === 'translations';
+      tDepth = depth;
+      stack.length = 0;
+      continue;
+    }
+    if (!inTranslations) continue;
+    while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
+    const obj = body.match(/^(model|table|column|measure|hierarchy|level)\s+(.+?)\s*$/);
+    if (obj) {
+      const kind = obj[1], name = unquote(obj[2]);
+      const parentTable = [...stack].reverse().find(s => s.item.kind === 'table');
+      const parentHier = kind === 'level' ? [...stack].reverse().find(s => s.item.kind === 'hierarchy') : null;
+      const item = {
+        kind,
+        table: kind === 'model' ? '' : kind === 'table' ? name : (parentTable ? parentTable.item.name : ''),
+        name: parentHier ? `${parentHier.item.name} / ${name}` : name,
+        caption: '', description: '', displayFolder: '',
+      };
+      stack.push({ depth, item });
+      culture.translations.push(item);
+      continue;
+    }
+    const prop = body.match(/^(caption|description|displayFolder)\s*:\s*(.*)$/);
+    if (prop && stack.length) {
+      let v = prop[2].trim();
+      if (/^".*"$/.test(v)) v = v.slice(1, -1).replace(/""/g, '"');
+      stack[stack.length - 1].item[prop[1]] = v;
+    }
+  }
+  culture.translations = culture.translations.filter(t => t.caption || t.description || t.displayFolder);
+  return culture;
+}
+
+async function parseCulturesFolder(byPath, smRoot) {
+  const re = new RegExp(`^${escRe(smRoot)}/definition/cultures/.+\\.tmdl$`);
+  const paths = Object.keys(byPath).filter(k => re.test(k)).sort();
+  const texts = (await Promise.all(paths.map(k => byPath[k].text().catch(() => '')))).map(normTmdl);
+  return texts.map(parseCultureTmdl).filter(Boolean);
+}
+
+/* A culture's translation of one object — '' kind/table/name for none. */
+function translationsOf(kind, table, name) {
+  const out = [];
+  const low = v => String(v || '').toLowerCase();
+  for (const c of (App.state.cultures || [])) {
+    const t = c.translations.find(x => x.kind === kind && low(x.table) === low(table) && low(x.name) === low(name));
+    if (t) out.push({ culture: c.name, ...t });
+  }
+  return out;
 }
 
 /* perspectives/*.tmdl — nested perspectiveTable / perspectiveColumn / perspectiveMeasure /
@@ -4295,7 +4466,7 @@ async function loadReportOnly(byPath, report) {
   try {
     Object.assign(App.state, {
       projectName: report.name, modelFormat: '', projectReports: [report.name], liveReports: [], reportOnly: true, connection: report.link,
-      tables: [], expressions: {}, relationships: [], sources: [], modelAnnotations: {}, functions: [], roles: [], perspectives: [],
+      tables: [], expressions: {}, relationships: [], sources: [], modelAnnotations: {}, functions: [], roles: [], perspectives: [], cultures: [],
     });
     const res = await parseReportFolder(byPath, report);
     Object.assign(App.state, { pages: res.pages, reportReferences: res.references, reportFieldRefs: res.fieldRefs, reportSites: res.sites || [], reportMeasures: res.reportMeasures, bookmarks: res.bookmarks, pageBookmark: {} });
@@ -4497,6 +4668,7 @@ async function loadProject(byPath, project) {
     : parseFunctions(await readText(`${smRoot}/definition/functions.tmdl`));
   App.state.roles = isTmsl ? tmsl.roles : await parseRolesFolder(byPath, smRoot);
   App.state.perspectives = isTmsl ? tmsl.perspectives : await parsePerspectivesFolder(byPath, smRoot);
+  App.state.cultures = isTmsl ? tmsl.cultures : await parseCulturesFolder(byPath, smRoot);
 
   // Build usage index (needs tables + relationships + pages + reportReferences).
   // This is the heaviest synchronous step, so paint the overlay text first.
@@ -4688,8 +4860,15 @@ function renderOverview() {
   const upTo = (names, n) => names.slice(0, n).join(', ') + (names.length > n ? `, and ${names.length - n} more` : '');
   if (roles.length) meta.push(`<span><strong>Security roles (${roles.length}):</strong> ${roles.map(r => {
     const tables = [...new Set((r.tablePermissions || []).filter(tp => tp.dax).map(tp => tp.table))];
-    return `${esc(r.name)}${tables.length ? ` <span style="color:var(--text-3)">(filters ${esc(tables.join(', '))})</span>` : ''}`;
+    const hides = roleHides(r), members = (r.members || []).length;
+    const parts = [tables.length ? `filters ${esc(tables.join(', '))}` : '',
+      hides.length ? `hides ${hides.length} object${hides.length === 1 ? '' : 's'}` : '',
+      members ? `${members} member${members === 1 ? '' : 's'}` : ''].filter(Boolean);
+    return `${esc(r.name)}${parts.length ? ` <span style="color:var(--text-3)">(${parts.join('; ')})</span>` : ''}`;
   }).join(', ')}</span>`);
+  const cultures = (App.state.cultures || []).filter(c => c.translations.length);
+  if (cultures.length) meta.push(`<span><strong>Translations (${cultures.length}):</strong> ${cultures.map(c =>
+    `${esc(c.name)} <span style="color:var(--text-3)">(${c.translations.length} object${c.translations.length === 1 ? '' : 's'})</span>`).join(', ')} — shown under each table in the Tables tab</span>`);
   if (perspectives.length) meta.push(`<span><strong>Perspectives (${perspectives.length}):</strong> ${perspectives.map(p =>
     `${esc(p.name)} <span style="color:var(--text-3)">(${(p.members || []).length} field${(p.members || []).length === 1 ? '' : 's'})</span>`).join(', ')}</span>`);
   if (functions.length) meta.push(`<span><strong>DAX functions (${functions.length}):</strong> ${esc(upTo(functions.map(f => f.name), 8))} — listed in the Measures tab</span>`);
@@ -4961,7 +5140,26 @@ function renderTableDetail() {
   const kind = tableKind(t);
   const srcInfo = tableSource(t, App.state.expressions, App.state.tables);
   const rels = App.state.relationships.filter(r => r.fromTable === t.name || r.toTable === t.name);
-  const rls = roleFiltersOn(t.name), persps = perspectivesWith(t.name);
+  const rls = roleFiltersOn(t.name), persps = perspectivesWith(t.name), ols = olsOn(t.name);
+  const olsCount = ols.table.length + [...ols.columns.values()].reduce((n, r) => n + r.length, 0);
+  // Translations: the table itself, then its columns, measures and hierarchies, one row per object
+  // with a caption (or description / folder) in any culture.
+  const cultureNames = (App.state.cultures || []).map(c => c.name);
+  const trRows = [];
+  if (cultureNames.length) {
+    const addRow = (kind, name, objKind, objName) => {
+      const tr = translationsOf(objKind, t.name, objName);
+      if (tr.length) trRows.push({ kind, name, byCulture: new Map(tr.map(x => [x.culture, x])) });
+    };
+    addRow('table', t.name, 'table', t.name);
+    for (const c of t.columns) addRow('column', c.name, 'column', c.name);
+    for (const m of t.measures) addRow('measure', m.name, 'measure', m.name);
+    for (const h of t.hierarchies) addRow('hierarchy', h.name, 'hierarchy', h.name);
+  }
+  const trCultures = cultureNames.filter(cn => trRows.some(r => r.byCulture.has(cn)));
+  const trCell = x => !x ? '<span style="color:var(--text-3)">—</span>'
+    : [x.caption ? esc(x.caption) : '', x.displayFolder ? `<div style="color:var(--text-3);font-size:11px">folder: ${esc(x.displayFolder)}</div>` : '',
+       x.description ? `<div style="color:var(--text-3);font-size:11px">${esc(x.description)}</div>` : ''].join('');
   const measByFolder = {};
   for (const m of t.measures) {
     const f = m.displayFolder || '(no folder)';
@@ -4997,6 +5195,8 @@ function renderTableDetail() {
         ${t.hierarchies.length ? `<div class="detail-meta-item"><span class="dot yellow"></span> ${t.hierarchies.length} hierarch${t.hierarchies.length===1?'y':'ies'}</div>` : ''}
         ${t.calendars && t.calendars.length ? `<div class="detail-meta-item"><span class="dot yellow"></span> ${t.calendars.length} calendar${t.calendars.length===1?'':'s'}</div>` : ''}
         ${rls.length ? `<div class="detail-meta-item"><span class="dot pink"></span> filtered by ${rls.length} security role${rls.length===1?'':'s'}</div>` : ''}
+        ${ols.table.length ? `<div class="detail-meta-item"><span class="dot pink"></span> hidden from role${ols.table.length===1?'':'s'} ${esc(ols.table.join(', '))}</div>` : ''}
+        ${trCultures.length ? `<div class="detail-meta-item"><span class="dot green"></span> translated into ${esc(trCultures.join(', '))}</div>` : ''}
         ${persps.length ? `<div class="detail-meta-item"><span class="dot green"></span> in perspective${persps.length===1?'':'s'} ${persps.map(p => esc(p.name)).join(', ')}</div>` : ''}
         ${t.calcItems && t.calcItems.length ? `<div class="detail-meta-item"><span class="dot purple"></span> ${t.calcItems.length} calc items</div>` : ''}
         ${t.calcGroupPrecedence != null ? `<div class="detail-meta-item"><span class="dot yellow"></span> precedence: <code>${esc(t.calcGroupPrecedence)}</code></div>` : ''}
@@ -5021,7 +5221,7 @@ function renderTableDetail() {
                 <td style="color:var(--text-2)">${esc(c.sourceColumn||'—')}</td>
                 <td style="color:var(--text-2)">${esc(c.displayFolder||'')}</td>
                 <td style="color:var(--text-2)">${esc(c.summarizeBy||'')}</td>
-                <td>${c.isHidden?'<span class="flag hidden">hidden</span>':''}${c.sortByColumn?` <span class="flag">sort: ${esc(c.sortByColumn)}</span>`:''}</td>
+                <td>${c.isHidden?'<span class="flag hidden">hidden</span>':''}${c.sortByColumn?` <span class="flag">sort: ${esc(c.sortByColumn)}</span>`:''}${(ols.columns.get(c.name.toLowerCase()) || []).length ? ` <span class="flag hidden" title="Object-level security">secured from ${esc(ols.columns.get(c.name.toLowerCase()).join(', '))}</span>` : ''}</td>
               </tr>
             `;}).join('')}
           </tbody>
@@ -5043,6 +5243,39 @@ function renderTableDetail() {
             <pre class="measure-dax">${esc(dax)}</pre>
           </div>
         `).join('')}
+      </div>
+    </div>
+    ` : ''}
+
+    ${olsCount ? `
+    <div class="subsection">
+      <div class="subsection-header open"><span class="arrow">▶</span>Object-level security <span class="pill">${olsCount}</span></div>
+      <div class="subsection-body">
+        <div style="color:var(--text-2);font-size:12px;margin-bottom:10px">Members of these roles can't see these objects at all: queries that name them fail, and visuals built on them break.</div>
+        <table class="columns-table">
+          <thead><tr><th>Object</th><th>Hidden from roles</th></tr></thead>
+          <tbody>
+            ${ols.table.length ? `<tr><td><strong>the whole table</strong></td><td>${esc(ols.table.join(', '))}</td></tr>` : ''}
+            ${[...ols.columns].map(([k, roles]) => {
+              const c = t.columns.find(x => x.name.toLowerCase() === k);
+              return `<tr><td style="font-family:var(--mono)">${esc(c ? c.name : k)}</td><td>${esc(roles.join(', '))}</td></tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    ` : ''}
+
+    ${trRows.length ? `
+    <div class="subsection">
+      <div class="subsection-header"><span class="arrow">▶</span>Translations <span class="pill">${trRows.length}</span></div>
+      <div class="subsection-body">
+        <table class="columns-table">
+          <thead><tr><th>Object</th>${trCultures.map(cn => `<th>${esc(cn)}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${trRows.map(r => `<tr><td><span style="color:var(--text-3)">${r.kind}</span> <span style="font-family:var(--mono)">${esc(r.name)}</span></td>${trCultures.map(cn => `<td>${trCell(r.byCulture.get(cn))}</td>`).join('')}</tr>`).join('')}
+          </tbody>
+        </table>
       </div>
     </div>
     ` : ''}
@@ -6221,7 +6454,7 @@ function renderNotes() {
         ├── model.tmdl                     ← top-level: culture, annotations, ref tables
         ├── expressions.tmdl               ← shared Power Query expressions (connections)
         ├── relationships.tmdl             ← from/to column pairs + cross-filter direction
-        ├── cultures/en-US.tmdl            ← translations (currently not surfaced)
+        ├── cultures/en-US.tmdl            ← translations (3.6) + Q&amp;A synonyms (skipped)
         └── tables/
             ├── Sales.tmdl                 ← one file per table
             ├── 'Date'.tmdl
@@ -6301,12 +6534,15 @@ function renderNotes() {
       <li>Shown in the Tables tab (category → columns, primary first) and the export. Usage: 9.1.</li>
     </ul>
 
-    <h3>3.6 Security roles, DAX functions, perspectives</h3>
+    <h3>3.6 Security roles, DAX functions, perspectives, translations</h3>
     <ul>
       <li><strong>Roles</strong> — <code>roles/*.tmdl</code>: <code>role Name</code>, <code>modelPermission:</code>, and <code>tablePermission Table = &lt;DAX&gt;</code> row filters (single-line or indented below). Each table's detail lists the roles that filter it with their DAX; the Overview lists every role with the tables it filters; the export has a Security roles section.</li>
+      <li><strong>Object-level security</strong> — under a <code>tablePermission</code> (which then needs no filter): <code>metadataPermission: none</code> hides the whole table from the role, <code>columnPermission Col = none</code> one column. A table's detail has an Object-level security block and marks each secured column <em>secured from &lt;role&gt;</em>; the Overview and the export say what each role hides. OLS isn't counted as usage: it names objects but doesn't consume them.</li>
+      <li><strong>Role members</strong> — <code>member Name</code>, with <code>= group</code> / <code>user</code> / <code>auto</code> / <code>activeDirectory</code> or an <code>identityProvider =</code> line under it. Counted in the Overview, listed in the export. Desktop rarely saves members (they're usually assigned in the service), so most projects have none.</li>
+      <li><strong>Translations</strong> — <code>cultures/*.tmdl</code>: <code>culture Name</code> with a <code>translations</code> tree (<code>model</code> → <code>table</code> → <code>column</code> / <code>measure</code> / <code>hierarchy</code> → <code>level</code>), each with the <code>caption:</code>, <code>description:</code> and <code>displayFolder:</code> it translates to. A table's detail has a Translations block (one column per culture), the Overview names each culture with how many objects it translates, the header search finds a translated caption's object, and the export has a Translations section. The <code>linguisticMetadata</code> block beside it (Q&amp;A synonyms) is skipped.</li>
       <li><strong>DAX functions</strong> — <code>functions.tmdl</code>: <code>function Name = &lt;DAX&gt;</code>, the DAX on that line, in a fence, or indented two tabs below it. The function's own properties (<code>lineageTag:</code>, annotations) are one tab in, so an indented body ends at the first line indented less — before, reading on to the next unindented line took them in, and the demo's <code>AddTax</code> ended in its lineageTag. A <code>///</code> block right above is the description. Listed after the measures in the Measures tab (the filter box covers them), named in the Overview, in the export and in the header search, which opens the Measures tab filtered to the function — showing it and the measures that call it.</li>
       <li><strong>Perspectives</strong> — <code>perspectives/*.tmdl</code>: <code>perspectiveTable</code> with <code>perspectiveColumn</code> / <code>perspectiveMeasure</code> / <code>perspectiveHierarchy</code>. The Overview gives each one's size, a table's detail names the perspectives that include it, and the export lists each one's fields by table.</li>
-      <li>From <code>model.bim</code>: <code>roles[].tablePermissions[].filterExpression</code>, <code>functions[]</code> (with <code>description</code>) and <code>perspectives[].tables[]</code>, to the same shapes.</li>
+      <li>From <code>model.bim</code>: <code>roles[].tablePermissions[].filterExpression</code> (with <code>metadataPermission</code> and <code>columnPermissions[]</code>), <code>roles[].members[]</code>, <code>cultures[].translations.model</code> (<code>translatedCaption</code> / <code>translatedDescription</code> / <code>translatedDisplayFolder</code>), <code>functions[]</code> (with <code>description</code>) and <code>perspectives[].tables[]</code>, to the same shapes.</li>
     </ul>
 
     <h2>4. Source detection — connector patterns</h2>
@@ -6602,8 +6838,6 @@ function renderNotes() {
     <ul>
       <li><strong>Function definitions in M</strong> (<code>let f = (x) => ...</code>) — not traced as a source. A table that calls a custom function won't be classified.</li>
       <li><strong>Parameters / variables</strong> as SQL — if the SQL is built at runtime via <code>"SELECT * FROM " &amp; TableNameParam</code>, only the literal pieces are extracted.</li>
-      <li><strong>Object-level security</strong> (a role's <code>metadataPermission</code> / <code>columnPermission</code>) isn't read, and a role's members aren't shown — only its model permission and row filters.</li>
-      <li><strong>Translations / cultures</strong> — present in TMDL but not displayed.</li>
       <li><strong>A live connection is paired by name.</strong> A model folder with the name the connection gives is taken to be the connected model; the connection's workspace and semantic model ID can't be checked against a folder, so a same-named copy (say, a dev model) would be paired too. The Overview says when a report was paired this way.</li>
       <li><strong>Bookmarks</strong> — a cell is what applying the bookmark does, read from the file; "—" means it leaves the visual in whatever state it's in, which PBIP can't tell you (it depends on what was clicked before). The Pages tab's preview assumes the page as saved, so it shows the saved state there instead. Filter state a bookmark captures is used for field references but not shown. <strong>Themes</strong> aren't parsed.</li>
     </ul>
@@ -6662,9 +6896,19 @@ function runGlobalSearch() {
   const roleHits = [];
   for (const r of (App.state.roles || [])) {
     if (!r.name.toLowerCase().includes(term)) continue;
-    const tp = (r.tablePermissions || []).find(x => x.dax);
+    const tp = (r.tablePermissions || []).find(x => x.dax) || (r.tablePermissions || [])[0];
     const t = tp && App.state.tables.find(x => x.name.toLowerCase() === String(tp.table).toLowerCase());
-    if (t) roleHits.push({ r, table: t.name });
+    if (t) roleHits.push({ r, table: t.name, verb: tp.dax ? 'filters' : 'secures' });
+  }
+  // A translated caption finds the object it translates, so a report read in another language
+  // can be traced back to the model.
+  const trHits = [];
+  for (const c of (App.state.cultures || [])) {
+    for (const x of c.translations) {
+      if (!x.caption || !x.caption.toLowerCase().includes(term)) continue;
+      const t = x.table && App.state.tables.find(y => y.name.toLowerCase() === String(x.table).toLowerCase());
+      if (t) trHits.push({ x, culture: c.name, table: t.name });
+    }
   }
   const grp = (title, items, render) =>
     items.length === 0 ? '' :
@@ -6703,11 +6947,18 @@ function runGlobalSearch() {
         <span class="search-result-context">function${hitInDax?' · in DAX':''}</span>
       </div>
     `) +
-    grp('Security roles', roleHits, ({r,table}) => `
+    grp('Security roles', roleHits, ({r,table,verb}) => `
       <div class="search-result-item" data-action="table" data-name="${esc(table)}">
         <span class="dot pink"></span>
         <span class="search-result-name">${highlight(r.name, term)}</span>
-        <span class="search-result-context">filters ${esc(table)}</span>
+        <span class="search-result-context">${verb} ${esc(table)}</span>
+      </div>
+    `) +
+    grp('Translations', trHits, ({x,culture,table}) => `
+      <div class="search-result-item" data-action="table" data-name="${esc(table)}">
+        <span class="dot green"></span>
+        <span class="search-result-name">${highlight(x.caption, term)}</span>
+        <span class="search-result-context">${esc(culture)} · ${esc(x.kind)} ${esc(x.kind === 'table' ? x.name : `${table}[${x.name}]`)}</span>
       </div>
     `);
 
@@ -7367,6 +7618,7 @@ function buildMarkdownExport(o) {
     if ((s.roles || []).length) push(`| Security roles | ${s.roles.length} |`);
     if ((s.functions || []).length) push(`| DAX functions | ${s.functions.length} |`);
     if ((s.perspectives || []).length) push(`| Perspectives | ${s.perspectives.length} |`);
+    if ((s.cultures || []).some(c => c.translations.length)) push(`| Translations | ${s.cultures.filter(c => c.translations.length).map(c => c.name).join(', ')} |`);
     if (params.length) push(`| Parameters | ${params.length} |`);
     push('');
     const ann = s.modelAnnotations || {};
@@ -7532,10 +7784,15 @@ function buildMarkdownExport(o) {
 
   // ── Security roles — row-level security: each role's filter on each table it guards ──
   if (o.roles && (s.roles || []).length) {
-    push('## Security roles', '', '_Members of a role see only the rows where its filter on a table is true._', '');
+    push('## Security roles', '', '_Members of a role see only the rows where its filter on a table is true, and none of the objects it hides._', '');
     for (const r of s.roles) {
       push(`### ${r.name}`, '');
-      if (r.modelPermission) push(`- **Permission:** ${r.modelPermission}`, '');
+      const facts = [];
+      if (r.modelPermission) facts.push(`- **Permission:** ${r.modelPermission}`);
+      if ((r.members || []).length) facts.push(`- **Members:** ${r.members.map(m => m.kind ? `${m.name} (${m.kind})` : m.name).join(', ')}`);
+      const hides = roleHides(r);
+      if (hides.length) facts.push(`- **Hides (object-level security):** ${hides.map(h => h.column ? `${h.table}[${h.column}]` : `table ${h.table}`).join(', ')}`);
+      if (facts.length) push(...facts, '');
       const filters = (r.tablePermissions || []).filter(tp => tp.dax);
       if (!filters.length) push('_No row filters._', '');
       for (const tp of filters) push(`**Filters ${tp.table}:**`, '```dax', String(tp.dax).trim(), '```', '');
@@ -7557,6 +7814,20 @@ function buildMarkdownExport(o) {
         const parts = [['columns', k.column], ['measures', k.measure], ['hierarchies', k.hierarchy]]
           .filter(([, names]) => names.length).map(([label, names]) => `${label}: ${names.join(', ')}`);
         push(`- **${table}:** ${parts.join('; ')}`);
+      }
+      push('');
+    }
+  }
+
+  // ── Translations — what each culture calls each object ──
+  const trCultures = (s.cultures || []).filter(c => c.translations.length);
+  if (o.translations && trCultures.length) {
+    push('## Translations', '');
+    for (const c of trCultures) {
+      push(`### ${c.name}`, '', '| Object | Caption | Display folder | Description |', '|---|---|---|---|');
+      for (const x of c.translations) {
+        const obj = x.kind === 'model' ? `model ${x.name}` : x.kind === 'table' ? `table ${x.name}` : `${x.kind} ${x.table}[${x.name}]`;
+        push(`| ${mdCell(obj)} | ${mdCell(x.caption)} | ${mdCell(x.displayFolder)} | ${mdCell(x.description)} |`);
       }
       push('');
     }
@@ -7686,6 +7957,7 @@ const EXPORT_SECTIONS = [
   ['summary', 'Summary'], ['sources', 'Data sources'], ['parameters', 'Parameters'], ['tables', 'Tables & columns'],
   ['measures', 'Measures (DAX)'], ['functions', 'DAX functions'], ['calcGroups', 'Calc groups'],
   ['relationships', 'Relationships'], ['roles', 'Security roles'], ['perspectives', 'Perspectives'],
+  ['translations', 'Translations'],
   ['pages', 'Report pages'], ['unused', 'Unused'],
 ];
 const EXPORT_DETAILS = [
