@@ -75,9 +75,16 @@ The file can be opened directly from disk — no web server required.
 
 ## Power BI Desktop skill for AI agents
 
-[`skills/power-bi-desktop/`](skills/power-bi-desktop/) is a separate download: a reference that AI agents (Claude, Copilot and others) can load as a skill when they build Power BI reports or HTML mockups of them. `SKILL.md` lists what Power BI Desktop can and can't do (visuals, formatting, canvas limits, themes and the Fluent 2 look, interactions, bookmarks, DAX, visual calculations, PBIP/PBIR/TMDL, accessibility, export and refresh limits, retirements) from Microsoft's documentation, schemas and sample files, with one section per monthly Desktop release from June 2026. Two reference files list every format card per visual type and how to write PBIR files by hand. Tell the agent which release you use, for example "features up to September 2026 (2.158)", and it stops reading there. It isn't used by PBIP Explorer itself.
+[`skills/power-bi-desktop/`](skills/power-bi-desktop/) is a separate download: a reference that AI agents (Claude, GitHub Copilot, Codex and others) can load as a skill when they build Power BI reports (PBIX, PBIP, PBIR, TMDL, themes) or HTML mockups of them. It isn't used by PBIP Explorer itself. It's built from Microsoft's documentation, schemas and sample files, and split into small files so an agent reads only what a task needs:
 
-To use it with Claude Code, copy the `power-bi-desktop` folder into `~/.claude/skills/` (or your project's `.claude/skills/`). Other agents can read the files directly, starting with `SKILL.md`.
+- `SKILL.md`: the starting point. How to pick a Desktop release, which files to read for which task, and rules that always apply.
+- `base/`: what Desktop can and can't do as of September 2026 (version 2.158), one file per topic: mockups, canvas and pages, visuals, formatting, themes and the Fluent 2 look, interactions, model and DAX, file formats, AI and agents, accessibility, performance and limits, retirements. Every 2026 feature is tagged with the month it arrived.
+- `releases/`: one file per monthly release after September 2026 (October and November, plus what has been announced for December).
+- `references/`: every Format pane card per visual type, and how to write PBIR files by hand.
+
+Tell the agent which release you use, for example "features up to October 2026 (2.159)". It then reads the base files, ignores anything tagged later, and adds the release files up to that month.
+
+To install it, copy the `power-bi-desktop` folder into your agent's skills folder: `.github/skills/` in a repository or `~/.copilot/skills/` for GitHub Copilot, `.claude/skills/` or `~/.claude/skills/` for Claude Code, `.agents/skills/` or `~/.agents/skills/` for Codex. Other agents can be pointed at the folder and told to start with `SKILL.md`.
 
 ---
 

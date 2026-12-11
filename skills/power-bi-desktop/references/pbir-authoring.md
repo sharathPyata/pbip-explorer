@@ -1,6 +1,6 @@
 # Writing PBIR report files: reference
 
-Use this with SKILL.md (A10) when an agent writes or edits a report's PBIR files directly. Checked on 11 December 2026 against Microsoft's public PBIR JSON schemas (github.com/microsoft/json-schemas, folder `fabric/item/report/definition`) and four Microsoft sample reports from github.com/microsoft/powerbi-desktop-samples: *Store Sales*, *Revenue Opportunities* and *Competitive Marketing Analysis* (folder `2026 Power BI Samples Revamp`, saved around August 2026) and *Power BI Visuals* (folder `Power BI Visuals report`, saved with the November 2026 release). The samples are PBIX files; their `Report/definition` folder is the same PBIR as in a PBIP.
+Use this with `base/files-and-formats.md` when an agent writes or edits a report's PBIR files directly. Tags such as `[2026-05]` give the release a feature arrived in (cutoff rule in `SKILL.md`). Checked on 11 December 2026 against Microsoft's public PBIR JSON schemas (github.com/microsoft/json-schemas, folder `fabric/item/report/definition`) and four Microsoft sample reports from github.com/microsoft/powerbi-desktop-samples: *Store Sales*, *Revenue Opportunities* and *Competitive Marketing Analysis* (folder `2026 Power BI Samples Revamp`, saved around August 2026) and *Power BI Visuals* (folder `Power BI Visuals report`, saved with the November 2026 release). The samples are PBIX files; their `Report/definition` folder is the same PBIR as in a PBIP.
 
 The safest workflow is still: make one example of each visual type in the target Desktop release, save as PBIP, and copy its JSON.
 
@@ -77,7 +77,7 @@ Seen in Microsoft's sample files (other roles exist, for example gauge minimum a
 | `treemap` | `Group`, `Details`, `Values` |
 | `gauge` | `Y`, `TargetValue`, `Tooltips` |
 | `kpi` | `Indicator`, `TrendLine`, `Goal` |
-| `cardVisual` | `Data`, `Rows` (categories), `TrendVisualCategory` (trend axis, November 2026) |
+| `cardVisual` | `Data`, `Rows` (categories), `TrendVisualCategory` (trend axis) [2026-11 Preview] |
 | `tableEx` | `Values` |
 | `pivotTable` | `Rows`, `Columns`, `Values` |
 | `slicer`, `listSlicer`, `textSlicer` | `Values` |
@@ -86,7 +86,7 @@ Seen in Microsoft's sample files (other roles exist, for example gauge minimum a
 | `shapeMap` | `Category` (Location), `Series`, `Value`, `Tooltips` |
 | `keyDriversVisual` | `Target` (Analyze), `ExplainBy` |
 | `decompositionTreeVisual` | `Analyze`, `ExplainBy` |
-| `ganttChart` (preview, October 2026) | `Category`, `Task`, `StartDate`, `EndDate`, `Progress` |
+| `ganttChart` [2026-10 Preview] | `Category`, `Task`, `StartDate`, `EndDate`, `Progress` |
 
 `Rows` on a chart is the **Small multiples** well. Custom visuals define their own roles (Deneb: `dataset`; HTML Content: `content`).
 
@@ -99,6 +99,8 @@ Seen in Microsoft's sample files (other roles exist, for example gauge minimum a
 - Value from a measure (the fx button): `{ "expr": { "Measure": { "Expression": { "SourceRef": { "Entity": "Sales" } }, "Property": "Color Measure" } } }`.
 - `selector` scopes an entry: `{ "metadata": "Sales.Total Sales" }` (one series or field), `{ "data": [ { "dataViewWildcard": { "matchingOption": 1 } } ] }` (all data points, used for conditional formatting; 0 and 2 also occur), `{ "id": "default" }` or state ids such as `"hover"`, `"selected"`, `"interaction:hover"` (buttons, navigators, new slicers and cards).
 - Gradient and rule-based conditional formatting is stored as `FillRule` expressions; build one in Desktop and copy it rather than writing it by hand.
+- Fonts: a `fontFamily` property holds a font stack as a text literal, with the inner quotes doubled, for example `"'''Segoe UI Bold'', wf_segoe-ui_bold, helvetica, arial, sans-serif'"`. Font sizes are numbers in points (`"12D"`).
+- Text boxes keep their content in `visual.objects.general[0].properties.paragraphs`: each paragraph has `textRuns`, each run a `value` and a `textStyle` (`fontFamily` such as `"Segoe UI"` or `"Segoe (Bold)"`, and `fontSize` with a unit such as `"15pt"` or `"20px"`).
 
 ## 5. page.json and pages.json
 
@@ -119,7 +121,7 @@ Seen in Microsoft's sample files (other roles exist, for example gauge minimum a
 - `pageBinding` holds drillthrough and tooltip parameters (`type` `Drillthrough`, `parameters` with a `boundFilter`, `acceptsFilterContext`), matching a filter in `filterConfig` with `"howCreated": "Drillthrough"`.
 - `visualInteractions`: `[ { "source": "<visual name>", "target": "<visual name>", "type": "DataFilter" | "HighlightFilter" | "NoFilter" | "Default" } ]`, the result of Edit interactions.
 - `objects` holds page formatting cards (`background`, `outspace` = wallpaper, `displayArea`, `pageRefresh`, `pageInformation`, `filterCard`, `outspacePane`).
-- `pages.json`: `pageOrder` (array of page names), `activePageName`, `landingPageName` (May 2026 feature).
+- `pages.json`: `pageOrder` (array of page names), `activePageName`, `landingPageName` [2026-05].
 - Microsoft's 2026 samples use 1920 x 1080 normal pages and 600 x 450 tooltip pages.
 
 ## 6. Bookmarks
@@ -146,4 +148,4 @@ A group is a visual container with `visualGroup: { "displayName": "...", "groupM
 - Validate each file against its `$schema` before opening it in Desktop; a schema error blocks loading the whole report.
 - Names are word characters or hyphens (Desktop uses 20-character hex ids). Keep `name` equal to the folder name.
 - Save files as UTF-8 without BOM (the sample files have none).
-- After external edits, Desktop's "Apply external changes" banner (August 2026 and later) or the Desktop Bridge `file.reload/v1` method (June 2026 and later, preview) reloads them; before that, reopen the file.
+- After external edits, Desktop's "Apply external changes" banner [2026-08 Preview] or the Desktop Bridge `file.reload/v1` method [2026-06 Preview] reloads them; without those, reopen the file.
