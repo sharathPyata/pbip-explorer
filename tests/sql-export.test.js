@@ -122,6 +122,25 @@ test('the SQL queries preset exports that section alone, hidden tables included;
   has(app.buildMarkdownExport(o), '## SQL queries');
 });
 
+test('Include SQL under tables puts each table\'s SQL under it in Tables & columns, as Include M does the M', async () => {
+  const app = await load();
+  const o = app.App.state.exportOpts;
+  eq([o.includeM, o.includeSql], [true, true], 'defaults');
+  const tablesSection = md => { const i = md.indexOf('## Tables'), j = md.indexOf('\n## ', i + 1); return md.slice(i, j < 0 ? undefined : j); };
+  const md = tablesSection(app.buildMarkdownExport(o));
+  has(md, `**Partition (Power Query M)**\n\`\`\`m\n${ORDERS_M.join('\n')}\n\`\`\`\n\n**SQL** · Partition Orders · Native Query\n\`\`\`sql\n${ORDERS_SQL}\n\`\`\``);
+  has(md, '**SQL** · Partitions Returns-2024, Returns-2025; incremental refresh source · Query parameter · 1 of 2\n```sql\nSELECT * FROM dbo.Returns\n```');
+  // A table whose SQL is in a shared query has none of its own; hidden tables stay out.
+  hasNot(md.slice(md.indexOf('### OrderLines'), md.indexOf('### OrderLineTotals')), '**SQL**');
+  hasNot(md, 'stage.Keys');
+  o.includeSql = false;
+  hasNot(tablesSection(app.buildMarkdownExport(o)), '```sql');
+  for (const [preset, want] of [['everything', true], ['ai', true], ['measures', false], ['schema', false], ['sql', false]]) {
+    app.applyExportPreset(preset);
+    eq(o.includeSql, want, preset);
+  }
+});
+
 test('no SQL anywhere, no section', async () => {
   const app = await load({
     'P.SemanticModel/definition/model.tmdl': 'model Model\n\tculture: en-US\n',

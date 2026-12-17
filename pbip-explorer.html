@@ -1272,7 +1272,7 @@ const App = {
       devFiles: true,     // saved DAX queries, TMDL scripts, Copilot instructions
       summary: true, sources: true, parameters: true, sql: true, tables: true, measures: true, functions: true, calcGroups: true,
       relationships: true, roles: true, perspectives: true, translations: true, pages: true, unused: true,
-      includeM: true, includeHidden: false, aiPreamble: false,
+      includeM: true, includeSql: true, includeHidden: false, aiPreamble: false,
     },
   },
   els: {},
@@ -7270,7 +7270,7 @@ function renderNotes() {
     <p>Generates a single Markdown document describing the whole model + report, for pasting into an AI chat, sharing, or quick copy (e.g. grab every measure at once).</p>
     <ul>
       <li><strong>Section toggles</strong> — Summary, Data sources, Parameters, SQL queries, Tables &amp; columns, Measures (DAX), DAX functions, Calc groups, Relationships, Security roles, Perspectives, Report pages, Unused. <em>Measures only</em> takes the functions along; <em>Schema only</em> takes roles and perspectives. Parameters, like data sources, are in neither.</li>
-      <li><strong>Detail toggles</strong> — include M / Power Query code, include hidden tables, add an AI-prompt preamble line</li>
+      <li><strong>Detail toggles</strong> — include M / Power Query code, include SQL under tables (each table's queries under its M in Tables &amp; columns, labeled as in the SQL queries section), include hidden tables, add an AI-prompt preamble line</li>
       <li><strong>Presets</strong> — <em>Everything</em>, <em>Measures only</em>, <em>Schema only</em>, <em>SQL queries</em> (that section alone, hidden tables included), <em>AI prompt</em> (preamble + everything)</li>
       <li><strong>SQL queries</strong> — every query section 5 extracts, in a fenced <code>sql</code> block: by table (with its source), headed by the partition(s) it's in, its kind and <em>n of m</em>; then each shared query's, with the tables it feeds. Hidden tables follow <em>Include hidden tables</em>; when that's off, the section says how many queries they hold.</li>
       <li><strong>Copy</strong> uses the async Clipboard API with a <code>document.execCommand('copy')</code> fallback for <code>file://</code>; <strong>Download</strong> writes a <code>&lt;projectName&gt;.md</code> via a Blob URL</li>
@@ -7952,6 +7952,11 @@ function sqlPlaceText(q) {
   return [q.partitions.length ? `${q.partitions.length > 1 ? 'partitions' : 'partition'} ${q.partitions.join(', ')}` : '',
     ...q.policy.map(x => `incremental refresh ${x}`)].filter(Boolean).join('; ');
 }
+/* The export's label for the i-th of a table's n queries: "Partition Sales · Native Query · 1 of 2". */
+function sqlExportLabel(q, i, n) {
+  const place = sqlPlaceText(q);
+  return [place && place[0].toUpperCase() + place.slice(1), q.kind, n > 1 ? `${i + 1} of ${n}` : ''].filter(Boolean).join(' · ');
+}
 /* The SQL in the shared expressions, in their order (a text parameter's value can be a query too),
    with the Power Query tables each one feeds: those whose M names it, directly or through a chain of
    queries, shared or another table's, that do (as modelParameters follows a parameter). */
@@ -8190,11 +8195,7 @@ function buildMarkdownExport(o) {
         const src = tableToSource[t.name];
         push(`### ${t.name}${t.isHidden ? ' _(hidden)_' : ''}`, '');
         if (src) push(`- **Source:** ${src.name} (${src.type})${src.server && src.server !== src.name ? ` · ${src.server}` : ''}`, '');
-        queries.forEach((q, i) => {
-          const place = sqlPlaceText(q);
-          push(`#### ${[place && place[0].toUpperCase() + place.slice(1), q.kind, queries.length > 1 ? `${i + 1} of ${queries.length}` : '']
-            .filter(Boolean).join(' · ')}`, '```sql', q.sql, '```', '');
-        });
+        queries.forEach((q, i) => push(`#### ${sqlExportLabel(q, i, queries.length)}`, '```sql', q.sql, '```', ''));
       }
       for (const x of shared) {
         push(`### ${x.name} _(${x.parameter ? 'parameter' : 'shared query'})_`, '');
@@ -8256,6 +8257,11 @@ function buildMarkdownExport(o) {
       // Partition M
       if (o.includeM && t.partitionSource && t.partitionKind === 'm') {
         push('**Partition (Power Query M)**', '```m', String(t.partitionSource).trim(), '```', '');
+      }
+      // Its SQL, as the SQL queries section has it, under the M it comes from
+      if (o.includeSql) {
+        const qs = tableSqlQueries(t);
+        qs.forEach((q, i) => push(`**SQL** · ${sqlExportLabel(q, i, qs.length)}`, '```sql', q.sql, '```', ''));
       }
     }
   }
@@ -8545,7 +8551,7 @@ const EXPORT_SECTIONS = [
   ['devFiles', 'Developer files'],
 ];
 const EXPORT_DETAILS = [
-  ['includeM', 'Include M / Power Query code'], ['includeHidden', 'Include hidden tables'],
+  ['includeM', 'Include M / Power Query code'], ['includeSql', 'Include SQL under tables'], ['includeHidden', 'Include hidden tables'],
   ['aiPreamble', 'Add AI-prompt preamble'],
 ];
 
@@ -8642,17 +8648,17 @@ function applyExportPreset(name) {
   const o = App.state.exportOpts;
   const setAll = (v) => { for (const [k] of EXPORT_SECTIONS) o[k] = v; };
   if (name === 'everything') {
-    setAll(true); o.includeM = true; o.includeHidden = false; o.aiPreamble = false;
+    setAll(true); o.includeM = true; o.includeSql = true; o.includeHidden = false; o.aiPreamble = false;
   } else if (name === 'measures') {
-    setAll(false); o.measures = true; o.functions = true; o.calcGroups = true; o.includeM = false; o.aiPreamble = false;
+    setAll(false); o.measures = true; o.functions = true; o.calcGroups = true; o.includeM = false; o.includeSql = false; o.aiPreamble = false;
   } else if (name === 'schema') {
     setAll(false); o.summary = true; o.tables = true; o.relationships = true; o.roles = true; o.perspectives = true;
-    o.includeM = false; o.aiPreamble = false;
+    o.includeM = false; o.includeSql = false; o.aiPreamble = false;
   } else if (name === 'sql') {
     // Every query, hidden tables' too: a hidden staging or fact table's SQL is as much the model's.
-    setAll(false); o.sql = true; o.includeHidden = true; o.includeM = false; o.aiPreamble = false;
+    setAll(false); o.sql = true; o.includeHidden = true; o.includeM = false; o.includeSql = false; o.aiPreamble = false;
   } else if (name === 'ai') {
-    setAll(true); o.includeM = true; o.aiPreamble = true;
+    setAll(true); o.includeM = true; o.includeSql = true; o.aiPreamble = true;
   }
 }
 
