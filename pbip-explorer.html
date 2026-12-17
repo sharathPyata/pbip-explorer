@@ -1272,7 +1272,7 @@ const App = {
       devFiles: true,     // saved DAX queries, TMDL scripts, Copilot instructions
       summary: true, sources: true, parameters: true, tables: true, measures: true, functions: true, calcGroups: true,
       relationships: true, roles: true, perspectives: true, translations: true, pages: true, unused: true,
-      includeM: true, includeHidden: false, aiPreamble: false,
+      includeM: true, includeSql: true, includeHidden: false, aiPreamble: false,
     },
   },
   els: {},
@@ -5552,7 +5552,9 @@ function renderTableDetail() {
 
   // Extract inline data and SQL from M code (only meaningful for M-based partitions)
   const inlineData = (kind === 'm') ? extractInlineData(t.partitionSource) : null;
-  const sqlQueries = (kind === 'm') ? extractSqlFromM(t.partitionSource) : [];
+  const sqlQueries = tableSqlQueries(t);
+  // Say which partition each query is in once there's more than one place it could be.
+  const sqlPlaces = parts.length > 1 || sqlQueries.some(q => q.policy.length);
   // The partition's `let … in …` broken into individual steps (null = not a let-block)
   const mSteps = (kind === 'm') ? parseMSteps(t.partitionSource) : null;
   // Compressed inline data (base64 + deflate, what Power BI emits for "Enter Data" tables)
@@ -5830,6 +5832,7 @@ function renderTableDetail() {
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:5px">
               <span class="source-type-badge sql-server" style="font-family:var(--mono)">${esc(q.kind)}</span>
               ${sqlQueries.length>1 ? `<span style="font-family:var(--mono);font-size:11px;color:var(--text-3)">#${i+1}</span>` : ''}
+              ${sqlPlaces ? `<span style="font-size:12px;color:var(--text-2)">${esc(sqlPlaceText(q))}</span>` : ''}
               <button class="btn small" style="margin-left:auto;padding:2px 8px" data-copy-sql="${esc(q.sql)}">Copy</button>
             </div>
             <pre class="m-code" style="background:#f7f9f7;border-color:var(--border)">${highlightSql(q.sql)}</pre>
@@ -7056,6 +7059,13 @@ function renderNotes() {
       <li>Otherwise → "SQL"</li>
     </ul>
 
+    <h3>5.5 Where SQL is looked for</h3>
+    <ul>
+      <li><strong>Every partition</strong> of a table, not only the first, and its incremental refresh policy's source and polling expressions — <code>tableSqlQueries(t)</code>, which the Tables tab and the export share. SQL repeated in several of them (a policy's source expression usually repeats its partition's query) is listed once, naming each place; the Tables tab names the place once a table has more than one partition or a policy.</li>
+      <li>A <code>model.bim</code> <code>query</code> partition: its source is the SQL itself, labeled "Query partition".</li>
+      <li><strong>Shared queries</strong> in <code>expressions.tmdl</code>, a text parameter's value included — <code>expressionSqlQueries()</code> — with the Power Query tables each feeds, directly or through other queries, followed as for a parameter. The export puts that SQL under each table it feeds; the Tables tab shows a table's own SQL only.</li>
+    </ul>
+
     <h2>6. Inline data extraction — three forms</h2>
     <table>
       <thead><tr><th>Form</th><th>M pattern</th><th>How it's parsed</th></tr></thead>
@@ -7260,8 +7270,8 @@ function renderNotes() {
     <p>Generates a single Markdown document describing the whole model + report, for pasting into an AI chat, sharing, or quick copy (e.g. grab every measure at once).</p>
     <ul>
       <li><strong>Section toggles</strong> — Summary, Data sources, Parameters, Tables &amp; columns, Measures (DAX), DAX functions, Calc groups, Relationships, Security roles, Perspectives, Report pages, Unused. <em>Measures only</em> takes the functions along; <em>Schema only</em> takes roles and perspectives. Parameters, like data sources, are in neither.</li>
-      <li><strong>Detail toggles</strong> — include M / Power Query code, include hidden tables, add an AI-prompt preamble line</li>
-      <li><strong>Presets</strong> — <em>Everything</em>, <em>Measures only</em>, <em>Schema only</em>, <em>AI prompt</em> (preamble + everything)</li>
+      <li><strong>Detail toggles</strong> — include M / Power Query code, include SQL queries (each table's SQL, unescaped, in a fenced <code>sql</code> block under its M in Tables &amp; columns: its own partitions' and refresh policy's, then what it runs through a shared query or parameter, each labeled with where it is, its kind and <em>n of m</em>), include hidden tables, add an AI-prompt preamble line</li>
+      <li><strong>Presets</strong> — <em>Everything</em>, <em>Measures only</em>, <em>Schema only</em>, <em>Tables + SQL</em> (tables with their columns and SQL, hidden tables included, no M), <em>AI prompt</em> (preamble + everything)</li>
       <li><strong>Copy</strong> uses the async Clipboard API with a <code>document.execCommand('copy')</code> fallback for <code>file://</code>; <strong>Download</strong> writes a <code>&lt;projectName&gt;.md</code> via a Blob URL</li>
       <li>Built by <code>buildMarkdownExport(opts)</code> from <code>App.state</code> — same data the other tabs render, so it always reflects the loaded model (legacy or PBIR)</li>
       <li><strong>Report pages</strong> — each page's heading carries <code>· hidden</code> / <code>· drillthrough</code> / <code>· tooltip</code> and its page ID, then a table with one row per visual and per group: <em>Visual ID</em> (the key bookmarks use in <code>targetVisualNames</code> and <code>visualContainers</code> / <code>visualContainerGroups</code>), type, title, hidden (<code>yes</code>, or <code>via group</code> when an enclosing group is hidden — how bookmark-toggled panels usually work), group, fields. The title is the visual's own when set; otherwise the measure driving a dynamic title <em>(dynamic)</em>, a textbox's text <em>(text)</em>, or an auto label shaped like Power BI's default title, e.g. "Sales Amount by Category" <em>(auto)</em> — most visuals set no title of their own.</li>
@@ -7911,6 +7921,63 @@ function extractSqlFromM(mCode) {
   }
   return queries;
 }
+
+/* Every SQL query a table's Power Query holds, for the Tables tab and the export alike: each
+   partition's, not only the first's, and its incremental refresh policy's source and polling
+   expressions. A model.bim `query` partition's source is the SQL itself. The same SQL in several
+   places is listed once, naming each (a policy's source expression usually repeats its partition's
+   query): { kind, sql, partitions: [names], policy: ['source' | 'polling'] }. */
+function tableSqlQueries(t) {
+  const found = [];
+  const add = (kind, sql, partition, policy) => {
+    let q = found.find(x => x.sql === sql);
+    if (!q) found.push(q = { kind, sql, partitions: [], policy: [] });
+    if (partition != null && !q.partitions.includes(partition)) q.partitions.push(partition);
+    if (policy && !q.policy.includes(policy)) q.policy.push(policy);
+  };
+  for (const p of (t.partitions || [])) {
+    if (p.kind === 'm') for (const q of extractSqlFromM(p.source)) add(q.kind, q.sql, p.name);
+    else if (p.kind === 'query' && looksLikeSql(p.source)) add('Query partition', cleanupSql(p.source), p.name);
+  }
+  const rp = t.refreshPolicy;
+  if (rp) {
+    for (const q of extractSqlFromM(rp.sourceExpression)) add(q.kind, q.sql, null, 'source');
+    for (const q of extractSqlFromM(rp.pollingExpression)) add(q.kind, q.sql, null, 'polling');
+  }
+  return found;
+}
+/* Where in its table a query from tableSqlQueries is: "partition Sales; incremental refresh source". */
+function sqlPlaceText(q) {
+  return [q.partitions.length ? `${q.partitions.length > 1 ? 'partitions' : 'partition'} ${q.partitions.join(', ')}` : '',
+    ...q.policy.map(x => `incremental refresh ${x}`)].filter(Boolean).join('; ');
+}
+/* The export's label for the i-th of a table's n queries: "Partition Sales · Native Query · 1 of 2". */
+function sqlExportLabel({ place, kind }, i, n) {
+  return [place && place[0].toUpperCase() + place.slice(1), kind, n > 1 ? `${i + 1} of ${n}` : ''].filter(Boolean).join(' · ');
+}
+/* The SQL in the shared expressions, in their order (a text parameter's value can be a query too),
+   with the Power Query tables each one feeds: those whose M names it, directly or through a chain of
+   queries, shared or another table's, that do (as modelParameters follows a parameter). */
+function expressionSqlQueries(expressions, tables) {
+  const exprs = expressions || {};
+  const mTables = (tables || []).filter(t => (t.partitions || []).some(p => p.kind === 'm'));
+  const scans = new Map(Object.entries(exprs).map(([n, e]) => [n, mScan(e.sourceM)]));
+  for (const t of mTables) {
+    if (!scans.has(t.name)) scans.set(t.name, mScan(t.partitions.filter(p => p.kind === 'm').map(p => p.source).join('\n')));
+  }
+  const feeds = name => {
+    const reached = new Set([name]), queue = [name];
+    while (queue.length) {
+      const x = queue.shift();
+      for (const [n, sc] of scans) if (!reached.has(n) && mRefersTo(sc, x)) { reached.add(n); queue.push(n); }
+    }
+    return mTables.filter(t => t.name !== name && reached.has(t.name)).map(t => t.name);
+  };
+  return Object.entries(exprs)
+    .map(([name, e]) => ({ name, parameter: isParameterQuery(e.sourceM), queries: extractSqlFromM(e.sourceM) }))
+    .filter(x => x.queries.length)
+    .map(x => ({ ...x, tables: feeds(x.name) }));
+}
 function pillFor(key) {
   const s = usageStatus(key);
   if (s === 'used' || s === 'unknown') return '';
@@ -8108,6 +8175,8 @@ function buildMarkdownExport(o) {
 
   // ── Tables & columns (schema; measures get their own section) ──
   if (o.tables && !s.reportOnly) {
+    // SQL in shared queries and parameters goes under each table it feeds.
+    const sharedSql = o.includeSql ? expressionSqlQueries(s.expressions, s.tables) : [];
     push('## Tables', '');
     for (const t of tables) {
       const kind = TABLE_KIND_LABEL[tableKind(t)] || 'Table';
@@ -8155,6 +8224,14 @@ function buildMarkdownExport(o) {
       // Partition M
       if (o.includeM && t.partitionSource && t.partitionKind === 'm') {
         push('**Partition (Power Query M)**', '```m', String(t.partitionSource).trim(), '```', '');
+      }
+      // Its SQL, unescaped, under the M it comes from: its own partitions' and refresh policy's, then
+      // what it runs through a shared query or parameter, so each table's SQL is all in one place
+      if (o.includeSql) {
+        const qs = [...tableSqlQueries(t).map(q => ({ place: sqlPlaceText(q), kind: q.kind, sql: q.sql })),
+          ...sharedSql.filter(x => x.tables.includes(t.name)).flatMap(x => x.queries.map(q =>
+            ({ place: `via ${x.parameter ? 'parameter' : 'shared query'} ${x.name}`, kind: q.kind, sql: q.sql })))];
+        qs.forEach((q, i) => push(`**SQL** · ${sqlExportLabel(q, i, qs.length)}`, '```sql', q.sql, '```', ''));
       }
     }
   }
@@ -8443,7 +8520,7 @@ const EXPORT_SECTIONS = [
   ['devFiles', 'Developer files'],
 ];
 const EXPORT_DETAILS = [
-  ['includeM', 'Include M / Power Query code'], ['includeHidden', 'Include hidden tables'],
+  ['includeM', 'Include M / Power Query code'], ['includeSql', 'Include SQL queries'], ['includeHidden', 'Include hidden tables'],
   ['aiPreamble', 'Add AI-prompt preamble'],
 ];
 
@@ -8466,13 +8543,14 @@ function renderExport() {
   c.innerHTML = `
     <div style="color:var(--text-2);font-size:13px;margin-bottom:14px;line-height:1.55">
       A single Markdown document describing the whole ${reportOnly ? 'report (its model isn\'t in this project)' : 'model'}. Use it as an <strong>AI prompt</strong>,
-      a quick reference, or to <strong>copy all measures</strong> at once. Toggle sections below, then copy or download.
+      a quick reference, or to <strong>copy all measures</strong> or <strong>all SQL queries</strong> at once. Toggle sections below, then copy or download.
     </div>
 
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
       <button class="btn small" data-export-preset="everything">Everything</button>
       <button class="btn small" data-export-preset="measures">Measures only</button>
       <button class="btn small" data-export-preset="schema">Schema only</button>
+      <button class="btn small" data-export-preset="sql">Tables + SQL</button>
       <button class="btn small" data-export-preset="ai">AI prompt</button>
     </div>
 
@@ -8539,14 +8617,17 @@ function applyExportPreset(name) {
   const o = App.state.exportOpts;
   const setAll = (v) => { for (const [k] of EXPORT_SECTIONS) o[k] = v; };
   if (name === 'everything') {
-    setAll(true); o.includeM = true; o.includeHidden = false; o.aiPreamble = false;
+    setAll(true); o.includeM = true; o.includeSql = true; o.includeHidden = false; o.aiPreamble = false;
   } else if (name === 'measures') {
-    setAll(false); o.measures = true; o.functions = true; o.calcGroups = true; o.includeM = false; o.aiPreamble = false;
+    setAll(false); o.measures = true; o.functions = true; o.calcGroups = true; o.includeM = false; o.includeSql = false; o.aiPreamble = false;
   } else if (name === 'schema') {
     setAll(false); o.summary = true; o.tables = true; o.relationships = true; o.roles = true; o.perspectives = true;
-    o.includeM = false; o.aiPreamble = false;
+    o.includeM = false; o.includeSql = false; o.aiPreamble = false;
+  } else if (name === 'sql') {
+    // Each table's columns and SQL, hidden tables' too: a hidden staging or fact table's SQL is as much the model's.
+    setAll(false); o.tables = true; o.includeSql = true; o.includeHidden = true; o.includeM = false; o.aiPreamble = false;
   } else if (name === 'ai') {
-    setAll(true); o.includeM = true; o.aiPreamble = true;
+    setAll(true); o.includeM = true; o.includeSql = true; o.aiPreamble = true;
   }
 }
 
