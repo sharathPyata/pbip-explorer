@@ -1,8 +1,8 @@
-// The export's SQL queries section: every query the Tables tab extracts from the model's Power
-// Query, unescaped from its M, by table and partition — every partition, not only the first, and an
-// incremental refresh policy's own M — then the SQL in shared queries, with the tables each feeds.
-// A model.bim `query` partition's source is the SQL itself. The SQL queries preset exports that
-// section alone, hidden tables included.
+// Include SQL queries: every query the Tables tab extracts from the model's Power Query, unescaped
+// from its M, under its table in Tables & columns, as Include M puts the M there. Every partition is
+// read, not only the first, and an incremental refresh policy's own M; a model.bim `query`
+// partition's source is the SQL itself. SQL a table runs through a shared query or parameter goes
+// under that table too, so each table's SQL is in one place. Tables + SQL exports just that.
 'use strict';
 const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
@@ -55,17 +55,23 @@ async function load(files = project()) {
   await app.processFiles(fileList(files));
   return app;
 }
-const sqlOnly = app => { app.applyExportPreset('sql'); return app.buildMarkdownExport(app.App.state.exportOpts); };
-const section = md => {
-  const i = md.indexOf('## SQL queries'), j = md.indexOf('\n## ', i + 1);
-  return md.slice(i, j < 0 ? undefined : j);
+const tablesSection = md => {
+  const i = md.indexOf('## Tables'), j = md.indexOf('\n## ', i + 1);
+  return i < 0 ? '' : md.slice(i, j < 0 ? undefined : j);
 };
+const tableBlock = (md, name) => { const i = md.indexOf(`### ${name}\n`), j = md.indexOf('\n### ', i + 1); return md.slice(i, j < 0 ? undefined : j); };
+const exportOf = app => tablesSection(app.buildMarkdownExport(app.App.state.exportOpts));
 
-test('a native query comes out as SQL, unescaped from its M, under its table and partition', async () => {
-  const md = sqlOnly(await load());
-  has(md, `### Orders\n\n- **Source:** `);
-  has(md, `#### Partition Orders · Native Query\n\`\`\`sql\n${ORDERS_SQL}\n\`\`\``);
-  hasNot(md, '#(lf)');
+test('a native query comes out as SQL, unescaped from its M, under the M in its table', async () => {
+  const app = await load();
+  const o = app.App.state.exportOpts;
+  eq([o.includeM, o.includeSql, o.includeHidden], [true, true, false], 'defaults');
+  const md = exportOf(app);
+  has(md, `**Partition (Power Query M)**\n\`\`\`m\n${ORDERS_M.join('\n')}\n\`\`\`\n\n**SQL** · Partition Orders · Native Query\n\`\`\`sql\n${ORDERS_SQL}\n\`\`\``);
+  const i = md.indexOf('```sql');
+  hasNot(md.slice(i, md.indexOf('```', i + 6)), '#(lf)');
+  // In one place only: there's no separate SQL section.
+  hasNot(app.buildMarkdownExport(o), '## SQL');
 });
 
 test('every partition is read, and SQL repeated across partitions and the refresh policy is listed once', async () => {
@@ -75,78 +81,46 @@ test('every partition is read, and SQL repeated across partitions and the refres
     ['Query parameter', 'SELECT * FROM dbo.Returns', ['Returns-2024', 'Returns-2025'], ['source']],
     ['Query parameter', 'SELECT * FROM archive.Returns', ['Returns-Archive'], []],
   ], 'queries');
-  const md = sqlOnly(app);
-  has(md, '#### Partitions Returns-2024, Returns-2025; incremental refresh source · Query parameter · 1 of 2\n```sql\nSELECT * FROM dbo.Returns\n```');
-  has(md, '#### Partition Returns-Archive · Query parameter · 2 of 2\n```sql\nSELECT * FROM archive.Returns\n```');
+  const md = tableBlock(exportOf(app), 'Returns');
+  has(md, '**SQL** · Partitions Returns-2024, Returns-2025; incremental refresh source · Query parameter · 1 of 2\n```sql\nSELECT * FROM dbo.Returns\n```');
+  has(md, '**SQL** · Partition Returns-Archive · Query parameter · 2 of 2\n```sql\nSELECT * FROM archive.Returns\n```');
 });
 
-test("a shared query's SQL names the tables it feeds, through other queries too", async () => {
+test('SQL a table runs through a shared query goes under that table, through other queries too', async () => {
   const app = await load();
   const s = app.App.state;
   eq(app.expressionSqlQueries(s.expressions, s.tables).map(x => [x.name, x.parameter, x.tables, x.queries.map(q => q.kind)]),
     [['BaseOrders', false, ['OrderLines', 'OrderLineTotals'], ['Native Query']]], 'shared queries');
-  const md = sqlOnly(app);
-  has(md, '### BaseOrders _(shared query)_\n\n- **Feeds tables:** OrderLines, OrderLineTotals\n\n#### Native Query\n```sql\nSELECT * FROM SALES.PUBLIC.V_ORDER_LINES\n```');
-  // The tables that only reference it hold no SQL of their own, and a table with no SQL isn't listed.
-  hasNot(md, '### OrderLines\n');
-  hasNot(md, '### Budget');
-});
-
-test('the section counts its queries, and says when hidden tables hold more', async () => {
-  const app = await load();
-  const o = app.App.state.exportOpts;
-  eq([o.sql, o.includeHidden], [true, false], 'defaults');
-  const md = section(app.buildMarkdownExport(o));
-  has(md, "_4 queries from the model's Power Query (2 tables, 1 shared query), unescaped from the M strings that hold them.");
-  has(md, '_1 more query is in hidden tables. Turn on Include hidden tables to add it._');
-  hasNot(md, 'stage.Keys');
-  o.includeHidden = true;
-  const all = section(app.buildMarkdownExport(o));
-  has(all, '### Staging _(hidden)_');
-  has(all, '#### Partition Staging · Native Query\n```sql\nSELECT Id FROM stage.Keys\n```');
-  hasNot(all, 'more query is in hidden tables');
-});
-
-test('the SQL queries preset exports that section alone, hidden tables included; others leave it out', async () => {
-  const app = await load();
-  const md = sqlOnly(app);
-  const o = app.App.state.exportOpts;
-  eq([o.sql, o.includeHidden, o.tables, o.measures, o.sources], [true, true, false, false, false], 'preset');
-  eq(md.split('\n').filter(l => l.startsWith('## ')), ['## SQL queries'], 'sections');
-  has(md, 'stage.Keys');
-  for (const preset of ['measures', 'schema']) {
-    app.applyExportPreset(preset);
-    hasNot(app.buildMarkdownExport(o), '## SQL queries');
+  const md = exportOf(app);
+  for (const name of ['OrderLines', 'OrderLineTotals']) {
+    has(tableBlock(md, name), '**SQL** · Via shared query BaseOrders · Native Query\n```sql\nSELECT * FROM SALES.PUBLIC.V_ORDER_LINES\n```');
   }
-  app.applyExportPreset('everything');
-  has(app.buildMarkdownExport(o), '## SQL queries');
+  hasNot(tableBlock(md, 'Orders'), 'V_ORDER_LINES');
+  hasNot(tableBlock(md, 'Budget'), '**SQL**');
 });
 
-test('Include SQL under tables puts each table\'s SQL under it in Tables & columns, as Include M does the M', async () => {
+test('hidden tables follow Include hidden tables, as their M does', async () => {
+  const app = await load();
+  hasNot(exportOf(app), 'stage.Keys');
+  app.App.state.exportOpts.includeHidden = true;
+  has(tableBlock(exportOf(app), 'Staging'), '**SQL** · Partition Staging · Native Query\n```sql\nSELECT Id FROM stage.Keys\n```');
+});
+
+test('Include SQL queries off leaves the SQL out; Tables + SQL exports tables with their SQL and no M', async () => {
   const app = await load();
   const o = app.App.state.exportOpts;
-  eq([o.includeM, o.includeSql], [true, true], 'defaults');
-  const tablesSection = md => { const i = md.indexOf('## Tables'), j = md.indexOf('\n## ', i + 1); return md.slice(i, j < 0 ? undefined : j); };
-  const md = tablesSection(app.buildMarkdownExport(o));
-  has(md, `**Partition (Power Query M)**\n\`\`\`m\n${ORDERS_M.join('\n')}\n\`\`\`\n\n**SQL** · Partition Orders · Native Query\n\`\`\`sql\n${ORDERS_SQL}\n\`\`\``);
-  has(md, '**SQL** · Partitions Returns-2024, Returns-2025; incremental refresh source · Query parameter · 1 of 2\n```sql\nSELECT * FROM dbo.Returns\n```');
-  // A table whose SQL is in a shared query has none of its own; hidden tables stay out.
-  hasNot(md.slice(md.indexOf('### OrderLines'), md.indexOf('### OrderLineTotals')), '**SQL**');
-  hasNot(md, 'stage.Keys');
   o.includeSql = false;
-  hasNot(tablesSection(app.buildMarkdownExport(o)), '```sql');
-  for (const [preset, want] of [['everything', true], ['ai', true], ['measures', false], ['schema', false], ['sql', false]]) {
+  hasNot(app.buildMarkdownExport(o), '```sql');
+  app.applyExportPreset('sql');
+  eq([o.tables, o.includeSql, o.includeHidden, o.includeM, o.measures, o.sources], [true, true, true, false, false, false], 'preset');
+  const md = app.buildMarkdownExport(o);
+  eq(md.split('\n').filter(l => l.startsWith('## ')), ['## Tables'], 'sections');
+  hasNot(md, '```m');
+  has(md, 'stage.Keys');
+  for (const [preset, want] of [['everything', true], ['ai', true], ['measures', false], ['schema', false]]) {
     app.applyExportPreset(preset);
     eq(o.includeSql, want, preset);
   }
-});
-
-test('no SQL anywhere, no section', async () => {
-  const app = await load({
-    'P.SemanticModel/definition/model.tmdl': 'model Model\n\tculture: en-US\n',
-    'P.SemanticModel/definition/tables/Budget.tmdl': project()['P.SemanticModel/definition/tables/Budget.tmdl'],
-  });
-  hasNot(sqlOnly(app), '## SQL queries');
 });
 
 test("model.bim: a query partition's source is its SQL", () => {
