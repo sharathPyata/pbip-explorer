@@ -1326,6 +1326,20 @@ function extractLeadingComment(text) {
   return lines.join(' ').trim();
 }
 
+/* The /// description right above each of a table's members (columns, measures, calculation items), by
+   the member's declaration line. A member's name is on that line, so no two in a table are alike. */
+function memberDescriptions(text) {
+  const out = new Map();
+  let above = [];
+  for (const ln of text.split('\n')) {
+    const m = ln.match(/^\t\t?\/\/\/(.*)$/);
+    if (m) { above.push(m[1].trim()); continue; }
+    if (above.length && ln.trim()) out.set(ln, above.join(' ').trim());
+    above = [];
+  }
+  return out;
+}
+
 /* The start of a TMDL `<keyword> Name = …` declaration: the name, then its `=`. A quoted name is read
    to its closing quote, since it can hold an = of its own: measure 'Margin >= 10%' = … used to come
    out as a measure called 'Margin > whose DAX began with 10%'. */
@@ -1483,6 +1497,7 @@ function parseTable(text) {
   const nameMatch = text.match(/^table\s+(.+?)\s*$/m);
   if (!nameMatch) return null;
   const name = unquote(nameMatch[1]);
+  const descriptions = memberDescriptions(text);
 
   // Columns. A column declaration can be either:
   //   - Regular:    `\tcolumn ColumnName`           (data loaded from source)
@@ -1584,7 +1599,7 @@ function parseTable(text) {
       if (v) settings[k] = v.trim();
     }
     columns.push({
-      name: colName, dataType, isHidden,
+      name: colName, description: descriptions.get(cm[0]) || '', dataType, isHidden,
       sortByColumn: unquote(sortBy.trim()),   // strip surrounding quotes so lookup matches
       sourceColumn: sourceColumn.trim(),
       displayFolder: displayFolder.trim(),
@@ -1608,6 +1623,7 @@ function parseTable(text) {
   //       calendarColumnGroup                 ← no category: its columns are time-related
   //           column: IsWorkingDay
   const hierColumnRefs = new Set();
+  const hierLevels = [];   // [{ name, levels: [{ name, column }] }], top level first
   const calendars = [];
   let block = '', calendar = null, group = null;
   for (const ln of text.split('\n')) {
@@ -1618,9 +1634,17 @@ function parseTable(text) {
       if (block === 'calendar' && (m = ln.match(/^\tcalendar\s+(.+?)\s*$/))) {
         calendar = { name: unquote(m[1]), groups: [] };
         calendars.push(calendar);
+      } else if (block === 'hierarchy' && (m = ln.match(/^\thierarchy\s+(.+?)\s*$/))) {
+        hierLevels.push({ name: unquote(m[1]), levels: [] });
       }
     } else if (block === 'hierarchy') {
-      if ((m = ln.match(/^\t\t\tcolumn:\s*(.+)$/))) hierColumnRefs.add(unquote(m[1].trim()));
+      const { levels } = hierLevels[hierLevels.length - 1];
+      if ((m = ln.match(/^\t\tlevel\s+(.+?)\s*$/))) levels.push({ name: unquote(m[1]), column: '' });
+      else if ((m = ln.match(/^\t\t\tcolumn:\s*(.+)$/))) {
+        const column = unquote(m[1].trim());
+        hierColumnRefs.add(column);
+        if (levels.length) levels[levels.length - 1].column = column;
+      }
     } else if (calendar) {
       if ((m = ln.match(/^\t\tcalendarColumnGroup\b\s*(?:=\s*(\S+))?\s*$/))) {
         group = { unit: m[1] || '', primary: '', associated: [], columns: [] };
@@ -1643,6 +1667,7 @@ function parseTable(text) {
     const mm = lines[i].match(MEASURE_LINE);
     if (!mm) { i++; continue; }
     const mName = unquote(mm[1]);
+    const description = descriptions.get(lines[i]) || '';
     const first = mm[2];
     let dax;
 
@@ -1721,7 +1746,7 @@ function parseTable(text) {
         j++;
       }
     }
-    measures.push({ name: mName, dax, displayFolder, formatString, formatStringDax, detailRowsDax, kpi });
+    measures.push({ name: mName, description, dax, displayFolder, formatString, formatStringDax, detailRowsDax, kpi });
     i++;
   }
 
@@ -1768,6 +1793,7 @@ function parseTable(text) {
       const cm = ciLines[i].match(CALC_ITEM_LINE);
       if (!cm) { i++; continue; }
       const itemName = unquote(cm[1]);
+      const description = descriptions.get(ciLines[i]) || '';
       const first = cm[2];
       let itemDax = '';
       if (first.startsWith('```')) {
@@ -1825,7 +1851,7 @@ function parseTable(text) {
           break;
         } else j++;
       }
-      calcItems.push({ name: itemName, dax: itemDax, ordinal, formatStringDefinition: fmtDef });
+      calcItems.push({ name: itemName, description, dax: itemDax, ordinal, formatStringDefinition: fmtDef });
       i++;
     }
     // Sort by ordinal when present
@@ -1840,24 +1866,16 @@ function parseTable(text) {
   const isPrivate = /^\tisPrivate\s*$/m.test(text);
   const showAsVariationsOnly = /^\tshowAsVariationsOnly\s*$/m.test(text);
 
-  // Hierarchies
-  const hierarchies = [];
-  const hRe = /^\thierarchy\s+(.+?)\s*$/gm;
-  let hm;
-  while ((hm = hRe.exec(text))) {
-    hierarchies.push(unquote(hm[1]));
-  }
-
   // Table-level isHidden (boolean flag at 1-tab indent, no value)
   const isHidden = /\n\tisHidden\s*(?=\n|$)/.test(text) || /^\tisHidden\s*$/m.test(text);
 
   return {
     name, description: desc, columns, measures,
     partitionSource, mode, partitionKind, partitions, refreshPolicy,
-    hierarchies, isHidden, isPrivate, showAsVariationsOnly,
+    hierarchies: hierLevels.map(h => h.name), isHidden, isPrivate, showAsVariationsOnly,
     isCalcGroup, calcItems, calcGroupPrecedence,
     annotations: tableAnnotations,
-    hierColumnRefs: [...hierColumnRefs],
+    hierColumnRefs: [...hierColumnRefs], hierLevels,
     calendars,
   };
 }
@@ -2019,7 +2037,7 @@ function mergeTableInto(target, extra) {
   if (!(target.partitions || []).length && (extra.partitions || []).length) {
     for (const key of ['mode', 'partitionKind', 'partitionSource']) target[key] = extra[key];
   }
-  for (const key of ['columns', 'measures', 'hierarchies', 'calcItems', 'calendars', 'hierColumnRefs', 'partitions']) {
+  for (const key of ['columns', 'measures', 'hierarchies', 'calcItems', 'calendars', 'hierColumnRefs', 'hierLevels', 'partitions']) {
     if (!Array.isArray(extra[key]) || !extra[key].length) continue;
     if (!Array.isArray(target[key])) target[key] = [];
     const seen = new Set(target[key].map(id));
@@ -2078,6 +2096,7 @@ function parseTmslModel(bim) {
       if (c.type === 'rowNumber') continue;
       columns.push({
         name: c.name,
+        description: tmslText(c.description).trim(),
         dataType: c.dataType || '',
         isHidden: !!c.isHidden,
         sortByColumn: unquote(String(c.sortByColumn || '').trim()),
@@ -2100,6 +2119,7 @@ function parseTmslModel(bim) {
       const k = m.kpi || null;
       measures.push({
         name: m.name,
+        description: tmslText(m.description).trim(),
         dax: tmslText(m.expression).trim(),
         displayFolder: String(m.displayFolder || '').trim(),
         formatString: String(m.formatString || '').trim(),
@@ -2123,11 +2143,12 @@ function parseTmslModel(bim) {
       });
     }
 
-    const hierarchies = [];
+    const hierLevels = [];
     for (const h of (t.hierarchies || [])) {
       if (!h || !h.name) continue;
-      hierarchies.push(h.name);
-      for (const lv of (h.levels || [])) if (lv && lv.column) hierColumnRefs.add(lv.column);
+      const levels = (h.levels || []).filter(Boolean).sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+      hierLevels.push({ name: h.name, levels: levels.map(lv => ({ name: lv.name || lv.column || '', column: lv.column || '' })) });
+      for (const lv of levels) if (lv.column) hierColumnRefs.add(lv.column);
     }
 
     // Partition → the single partitionSource/partitionKind/mode the rest of the app expects.
@@ -2151,6 +2172,7 @@ function parseTmslModel(bim) {
         if (!ci || !ci.name) continue;
         calcItems.push({
           name: ci.name,
+          description: tmslText(ci.description).trim(),
           dax: tmslText(ci.expression).trim(),
           ordinal: ci.ordinal ?? null,
           formatStringDefinition: tmslText(ci.formatStringDefinition && ci.formatStringDefinition.expression).trim(),
@@ -2173,7 +2195,7 @@ function parseTmslModel(bim) {
           entityName: ps.entityName || '', schemaName: ps.schemaName || '', expressionSource: ps.expressionSource || '' };
       }),
       refreshPolicy: t.refreshPolicy ? normaliseRefreshPolicy(t.refreshPolicy) : null,
-      hierarchies,
+      hierarchies: hierLevels.map(h => h.name),
       isHidden: !!t.isHidden,
       isPrivate: !!t.isPrivate,
       showAsVariationsOnly: !!t.showAsVariationsOnly,
@@ -2182,6 +2204,7 @@ function parseTmslModel(bim) {
       calcGroupPrecedence: cg && cg.precedence != null ? cg.precedence : null,
       annotations: tmslAnnotations(t.annotations),
       hierColumnRefs: [...hierColumnRefs],
+      hierLevels,
       calendars,
     });
   }
