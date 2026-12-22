@@ -198,9 +198,23 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 }
 .steps .btn { min-height: 48px; }
 
-.grid-wrap { overflow-x: auto; }
+/* A column is never narrower than its longest word, so a wide neighbour can't squeeze it to a few
+   letters. max-width caps what one cell may ask for: a longer name or address wraps inside it. */
+:is(.grid, .notes-doc) :is(th, td) { max-width: 215px; overflow-wrap: break-word; }
+:is(th, td) :is(.link, .chip) { overflow-wrap: break-word; }
+.notes-doc :is(th, td) { max-width: 290px; }
+.notes-doc td:has(pre) { max-width: none; }
+/* A shadow at the edge a table goes on past. It's fixed, and the white that covers it at either end moves with the table. */
+.grid-wrap, .notes-doc table {
+  overflow-x: auto;
+  background:
+    linear-gradient(to right, #fff 24px, transparent 48px) 0 0 / 48px 100% no-repeat local,
+    linear-gradient(to left, #fff 24px, transparent 48px) 100% 0 / 48px 100% no-repeat local,
+    linear-gradient(to right, rgba(26, 46, 34, 0.18), transparent 12px) 0 0 / 12px 100% no-repeat,
+    linear-gradient(to left, rgba(26, 46, 34, 0.18), transparent 12px) 100% 0 / 12px 100% no-repeat;
+}
 .grid { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
-.grid :is(th, td) { padding: 12px 18px 12px 0; vertical-align: top; overflow-wrap: anywhere; }
+.grid :is(th, td) { padding: 12px 18px 12px 0; vertical-align: top; }
 .grid thead th { padding: 4px 18px 8px 0; font-size: 15px; font-weight: 600; color: var(--text-2); }
 .grid tbody th { font-weight: 600; }
 .grid tbody :is(th, td) { border-top: 1px solid var(--border); }
@@ -306,6 +320,7 @@ summary .note { color: var(--text-2); }
 .notes-doc li { margin: 6px 0; }
 .notes-doc code { font-size: 14px; }
 .notes-doc pre { padding: 14px 16px; border-radius: 6px; background: var(--code); font-size: 13px; line-height: 1.5; overflow-x: auto; overflow-wrap: normal; }
+.notes-doc td pre { white-space: pre-wrap; overflow-wrap: break-word; }
 .notes-doc table { display: block; overflow-x: auto; border-collapse: collapse; text-align: left; }
 .notes-doc :is(th, td) { padding: 10px 18px 10px 0; vertical-align: top; border-bottom: 1px solid var(--border); }
 .notes-callout { padding: 14px 18px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
@@ -318,6 +333,12 @@ summary .note { color: var(--text-2); }
   background: var(--text); color: #fff; box-shadow: 0 8px 28px rgba(0,0,0,0.3);
 }
 .toast.error { background: var(--red); }
+
+/* ── A window beside another one: a slimmer menu leaves the tables their width ── */
+@media (min-width: 861px) and (max-width: 1100px) {
+  .rail { width: 272px; }
+  .view > div { padding-left: 24px; padding-right: 24px; }
+}
 
 /* ── Phones and narrow windows: the look-up and chapters above the page, which scrolls as a whole ── */
 @media (max-width: 860px) {
@@ -338,14 +359,6 @@ summary .note { color: var(--text-2); }
   .drop-zone { padding: 28px 24px; }
   h1 { font-size: 32px; }
   .inside { gap: 14px; padding: 14px 0; }
-  /* A shadow at the edge a table goes on past. It's fixed, and the white that covers it at either end moves with the table. */
-  .grid-wrap {
-    background:
-      linear-gradient(to right, #fff 24px, transparent 48px) 0 0 / 48px 100% no-repeat local,
-      linear-gradient(to left, #fff 24px, transparent 48px) 100% 0 / 48px 100% no-repeat local,
-      linear-gradient(to right, rgba(26, 46, 34, 0.18), transparent 12px) 0 0 / 12px 100% no-repeat,
-      linear-gradient(to left, rgba(26, 46, 34, 0.18), transparent 12px) 100% 0 / 12px 100% no-repeat;
-  }
   .inside .number { flex-basis: 44px; }
 }
 </style>
@@ -4476,7 +4489,7 @@ function factsHtml(pairs) {
   return shown.length ? `<dl class="facts">${shown.map(([label, html]) => `<div><dt>${label}</dt><dd>${html}</dd></div>`).join('')}</dl>` : '';
 }
 /* heads: [[label, width in %]]. A row's first cell is its header, so a screen reader names the row. */
-function gridHtml(heads, rows, min = 640) {
+function gridHtml(heads, rows, min = 540) {
   return `<div class="grid-wrap"><table class="grid" style="min-width:${min}px"><thead><tr>${heads
     .map(([label, width]) => `<th scope="col" style="width:${width}%">${label}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
@@ -4810,7 +4823,7 @@ function parametersHtml() {
         <td>${esc(types[p.type] || p.type)}</td>
         <td>${shown(p.value)}${p.list ? `<span class="note small">${suggested(p.list)}</span>` : ''}</td>
         <td>${used || chipHtml('Not used', { warn: true })}</td></tr>`;
-    }), 680)}`, 'parameters');
+    }), 540)}`, 'parameters');
 }
 
 function renderSources() {
@@ -4860,7 +4873,7 @@ function tableListHtml() {
         ${described ? `<td>${t.description ? highlight(t.description, filter) : '<span class="muted">No description in the project.</span>'}</td>` : ''}
         <td>${t.columns.length}</td><td>${t.measures.length || 'None'}</td>
         <td>${s ? esc(INSIDE_SOURCES[s.key] ? sourceName(s) : described ? sourceKind(s) : `${sourceKind(s)}: ${sourceName(s)}`) : ''}</td></tr>`;
-    }), 700) : '<p>No table has that in its name.</p>'}
+    }), 540) : '<p>No table has that in its name.</p>'}
     ${hidden && !App.state.showHidden ? `<p class="soft">${counted(hidden, 'more table')} ${hidden === 1 ? 'is' : 'are'} hidden from report readers. Tick "Show hidden tables" at the top to list ${hidden === 1 ? 'it' : 'them'}.</p>` : ''}`);
 }
 
@@ -4888,7 +4901,7 @@ function columnsGridHtml(t, columns, secured) {
       <td>${c.calcDax ? 'A formula in the model' : esc(c.sourceColumn || 'Not given')}</td>
       <td>${esc(SUMMARIZE_WORDS[c.summarizeBy] || c.summarizeBy || (number ? 'Automatic' : 'No'))}</td>
       <td>${usedOnHtml(key)}</td></tr>`;
-  }), 760);
+  }), 540);
 }
 
 /* A table's rows typed into its query, or unpacked from it: the first 200. */
@@ -4939,7 +4952,7 @@ function tablePageHtml(t) {
     add('Connections', 'connections', gridHtml([['Connects to', 30], ['Matched on', 38], ['Which way filters flow', 32]], rels.map(r => {
       const out = r.fromTable === t.name, other = out ? r.toTable : r.fromTable;
       return `<tr><th scope="row">${tableLink(other, 'strong')}</th><td>${out ? matchedOn(t.name, r.fromColumn, other, r.toColumn) : matchedOn(t.name, r.toColumn, other, r.fromColumn)}</td><td>${relationshipFlow(r)}</td></tr>`;
-    }), 600));
+    }), 520));
   }
   if (t.hierarchies.length) {
     const levels = new Map((t.hierLevels || []).map(h => [h.name, h.levels]));
@@ -5214,7 +5227,7 @@ function relationshipsGridHtml(rels) {
   return gridHtml([['Table that filters', 30], ['Table it filters', 30], ['Matched on', 40]], rels.map(r => `
     <tr data-from="${esc(r.fromTable)}" data-to="${esc(r.toTable)}"><th scope="row">${tableLink(r.toTable, 'strong')}</th>
       <td>${tableLink(r.fromTable)}${r.crossFiltering === 'bothDirections' ? ` ${chipHtml('Both ways')}` : ''}${r.isActive === false ? ` ${chipHtml('Inactive', { title: 'Filters nothing until a measure turns it on with USERELATIONSHIP' })}` : ''}</td>
-      <td>${matchedOn(r.toTable, r.toColumn, r.fromTable, r.fromColumn)}</td></tr>`), 680);
+      <td>${matchedOn(r.toTable, r.toColumn, r.fromTable, r.fromColumn)}</td></tr>`), 540);
 }
 function renderRelationships() {
   const c = App.els.relationshipsContent;
@@ -5629,9 +5642,9 @@ function pageItemsHtml(p, visuals, opts) {
       const by = bms.filter(b => bookmarkEffect(b, g, true, groupsById).state === 'shown').map(b => `"${b.name}"`);
       notes.push(`Hidden at first.${by.length ? ` The bookmark${by.length === 1 ? '' : 's'} ${esc(listOf(by, 4))} show${by.length === 1 ? 's' : ''} it.` : ''}`);
     } else notes.push('Shown at first.');
-    return `<div class="container-block"><h3>${name(g)} <span class="soft" style="font-weight:400">container</span></h3><p>${notes.join(' ')}</p>${grid(inGroup.get(g.id), 540)}</div>`;
+    return `<div class="container-block"><h3>${name(g)} <span class="soft" style="font-weight:400">container</span></h3><p>${notes.join(' ')}</p>${grid(inGroup.get(g.id), 480)}</div>`;
   });
-  return `${loose.length ? grid(loose, 600) : ''}${containers.join('')}`;
+  return `${loose.length ? grid(loose, 520) : ''}${containers.join('')}`;
 }
 
 /* Try one of a page's bookmarks on it: each item then says what the bookmark does to it. The options
@@ -5678,7 +5691,7 @@ function bookmarksGridHtml(p, bms) {
     const none = '<span class="muted">Nothing</span>', nothing = b.display ? '<span class="muted">Nothing changes</span>' : '<span class="muted">Only changes filters</span>';
     return `<tr><th scope="row">${esc(b.name)}<span class="note small">${notes.join('. ')}</span></th>
       <td>${esc(listOf(shows, 8)) || (hides.length ? none : nothing)}</td><td>${esc(listOf(hides, 8)) || (shows.length ? none : '')}</td></tr>`;
-  }), 600)}</section>`;
+  }), 520)}</section>`;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -5724,7 +5737,7 @@ function renderFieldsUsed(c) {
     <p class="text">${modelWhereHtml()}, so there's no telling what in it is unused. These fields are shown in a visual, used by a filter, bookmark or other setting, or named by a measure made in the report.</p>
     ${unusedToolbarHtml(`${shown.length.toLocaleString()} of ${counted(all.length, 'field')}`)}
     ${shown.length ? gridHtml([['Table', 30], ['Field', 32], ['Used by', 38]], shown.map((f, i) => `<tr><th scope="row">${i && shown[i - 1].table === f.table ? `<span class="soft" style="font-weight:400">${esc(f.table)}</span>` : esc(f.table)}</th>
-      <td>${esc(f.field)}</td><td>${esc(capital([f.visuals ? counted(f.visuals, 'visual') : '', ...fieldAlsoUsedBy(f)].filter(Boolean).join('; ')))}</td></tr>`), 600)
+      <td>${esc(f.field)}</td><td>${esc(capital([f.visuals ? counted(f.visuals, 'visual') : '', ...fieldAlsoUsedBy(f)].filter(Boolean).join('; ')))}</td></tr>`), 520)
       : `<p>${all.length ? 'No field matches.' : 'This report uses no model fields.'}</p>`}`);
   bindFilter('unusedFilterInput', v => { App.state.unusedFilter = v; }, renderUnused);
 }
@@ -5752,10 +5765,10 @@ function renderUnused() {
     ${unusedToolbarHtml(`${counted(columns, 'column')} and ${counted(measures, 'measure')}`,
       `<label class="check"><input type="checkbox" id="unusedStructuralToggle"${structural ? ' checked' : ''}> Also list the ones that only join or sort</label>`)}
     ${unused.size ? gridHtml([['Table', 26], ['Columns', 37], ['Measures', 37]], [...unused].sort((a, b) => a[0].localeCompare(b[0])).map(([table, x]) =>
-      `<tr><th scope="row">${tableLink(table, 'strong')}</th><td>${names(x.column)}</td><td>${names(x.measure)}</td></tr>`), 600)
+      `<tr><th scope="row">${tableLink(table, 'strong')}</th><td>${names(x.column)}</td><td>${names(x.measure)}</td></tr>`), 520)
       : `<p>${filter ? 'Nothing unused has that in its name.' : 'Everything is used.'}</p>`}
     ${structural ? sectionHtml('Only join or sort', `<p class="text">No page shows these, but the model needs them: they join two tables, sort another column, or sit in a drill path, calendar or perspective. Keep them.</p>${holding.length
-      ? gridHtml([['Table', 26], ['Field', 30], ['What it does', 44]], holding.map(x => `<tr><th scope="row">${tableLink(x.e.table)}</th><td>${field(x)}</td><td>${esc(structuralWords(x.e))}<span class="note small">${esc(x.e.structural.join('; '))}</span></td></tr>`), 600)
+      ? gridHtml([['Table', 26], ['Field', 30], ['What it does', 44]], holding.map(x => `<tr><th scope="row">${tableLink(x.e.table)}</th><td>${field(x)}</td><td>${esc(structuralWords(x.e))}<span class="note small">${esc(x.e.structural.join('; '))}</span></td></tr>`), 520)
       : '<p>There are none.</p>'}`) : ''}`);
   bindFilter('unusedFilterInput', v => { App.state.unusedFilter = v; }, renderUnused);
   const tick = document.getElementById('unusedStructuralToggle');
