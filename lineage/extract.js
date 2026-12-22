@@ -18,7 +18,9 @@ function parseArgs(argv) {
   }
   return args;
 }
-const safeName = s => String(s || 'model').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim() || 'model';
+/* A name as one folder's: no characters Windows refuses, and never `.` or `..` — a model folder called
+   ...SemanticModel leaves the name `..`, which would write outside the output folder. */
+const safeName = s => String(s || 'model').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim().replace(/^\.+$/, '_') || 'model';
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -108,4 +110,4 @@ function writeModel(facts, dir, { rules }) {
 }
 
 if (require.main === module) main().catch(e => { console.error(e && e.stack || e); process.exit(1); });
-module.exports = { writeModel, outputDir };
+module.exports = { writeModel, outputDir, safeName };

@@ -11,7 +11,7 @@ const DEFAULT_HTML = path.join(__dirname, '..', 'pbip-explorer.html');
    embedded D3 bundle. Its trailing init() call wires up the page's DOM, so it's dropped. */
 function appSource(htmlPath) {
   const html = fs.readFileSync(htmlPath, 'utf8');
-  const m = html.match(/<script>\s*('use strict';[\s\S]*?)<\/script>/);
+  const m = html.match(/<script(?: nonce="[^"]*")?>\s*('use strict';[\s\S]*?)<\/script>/);
   if (!m) throw new Error(`app <script> block not found in ${htmlPath}`);
   return m[1].replace(/\binit\(\);\s*$/, '');
 }
@@ -46,12 +46,13 @@ function domGlobals(toasts) {
 /* Load the app and return the named top-level functions and constants — undefined when one
    doesn't exist, so a test reports "not defined" rather than crashing the run. With { dom: true }
    the DOM stubs above are installed, `toasts` collects every toast message, and `document` /
-   `element` are exposed so a test can hand a render function its target element. The file loaded
+   `element` are exposed so a test can hand a render function its target element. `globals` adds
+   browser globals a test needs (atob, DecompressionStream…). The file loaded
    is pbip-explorer.html unless PBIP_HTML (set by run.js from its argument) names another. */
-function loadApp(names, { dom = false } = {}) {
+function loadApp(names, { dom = false, globals: more = {} } = {}) {
   const htmlPath = process.env.PBIP_HTML || DEFAULT_HTML;
   const toasts = [];
-  const globals = { console, setTimeout, clearTimeout };
+  const globals = { console, setTimeout, clearTimeout, ...more };
   let stubs = null;
   if (dom) { stubs = domGlobals(toasts); Object.assign(globals, { document: stubs.document, requestAnimationFrame: stubs.requestAnimationFrame }); }
   const ctx = vm.createContext(globals);

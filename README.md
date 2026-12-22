@@ -105,7 +105,7 @@ My report/
     └── report.json
 ```
 
-PBIP Explorer reads **both** semantic-model formats. TMDL (`.SemanticModel/definition/*.tmdl`, a folder of text files) and TMSL (`.SemanticModel/model.bim`, a single JSON file) are auto-detected — TMDL is still a Power BI Desktop preview option, so plenty of projects are saved as TMSL, and both load identically. Both report formats are auto-detected: the legacy single `.Report/report.json` and the newer **PBIR** per-file format (`.Report/definition/pages/[pageName]/visuals/[visualName]/visual.json`) introduced in 2026.
+PBIP Explorer reads **both** semantic-model formats. TMDL (`.SemanticModel/definition/*.tmdl`, a folder of text files) and TMSL (`.SemanticModel/model.bim`, a single JSON file) are auto-detected — TMDL is still a Power BI Desktop preview option, so plenty of projects are saved as TMSL, and both load identically. Both report formats are auto-detected: the legacy single `.Report/report.json` and the newer **PBIR** per-file format (`.Report/definition/pages/[pageName]/visuals/[visualName]/visual.json`), the default for new reports since 2026.
 
 You can drop a folder holding **several projects**. Models and reports are found by their files rather than their folder names, so `X.Dataset` (older projects, still used by e.g. microsoft/finops-toolkit) and suffix-less folders from Fabric Git work too. Each report is paired with the model its `definition.pbir` names: a folder (`byPath`), or for a live connection (`byConnection`, which Fabric Git writes even when the model is in the same export) the model here whose name matches the connection's. One project opens straight away; with several you pick which, and a model shared by several reports can open with **all of them** — their pages side by side, and a field counts as used if any report uses it.
 
@@ -167,7 +167,7 @@ Multiple expressions pointing to the same host collapse into one source card.
 
 The **Unused** tab classifies each column / measure into:
 
-- **Used** — referenced by a visual binding, filter, DAX expression, or M code of a used table; by a **row-level-security filter**; by a **report-level measure**; by a **bookmark's** captured state; by a **calculation item** (expression or format string) of a calculation group in use; by a used measure's **dynamic format string, KPI or detail-rows** DAX; by a **calendar** that a used DAX expression names (`TOTALYTD([Sales], 'Fiscal')` uses every column the calendar tags); or by a **DAX user-defined function** body
+- **Used** — referenced by a visual binding, filter, DAX expression, or M code of a used table; by a **row-level-security filter**; by a **report-level measure**; by a **bookmark's** captured state; by a **calculation item** (expression or format string) of a calculation group in use; by the DAX of a **calculated table** in use, field parameters included; by a used measure's **dynamic format string, KPI or detail-rows** DAX; by a **calendar** that a used DAX expression names (`TOTALYTD([Sales], 'Fiscal')` uses every column the calendar tags); or by a **DAX user-defined function** body
 - **Structural only** — referenced only by relationships, `sortByColumn`, hierarchy levels, a **calendar** nothing names, or **perspective membership** (usually safe to keep)
 - **Unused** — no references anywhere
 
@@ -179,6 +179,7 @@ Detection is regex-based and errs on the safe side: if a column name appears in 
 
 - **Local-only.** All parsing happens in your browser via the File API. No requests are made to any server.
 - **No telemetry.** No analytics, no ping, nothing phones home.
+- **The browser enforces it.** A Content-Security-Policy in the page blocks requests to anywhere, and any script that isn't the page's own. It backs up the page's own escaping, so text in a project from someone you don't know can't run as code.
 - **No external dependencies.** Everything is embedded inline — D3.js (for the relationships graph), both webfonts (base64 WOFF2), all CSS, all JS. Nothing is fetched from a CDN or from Google Fonts, so the page loads and renders identically on an air-gapped machine.
 - **Open directly from disk.** No web server required; double-click works.
 
@@ -190,16 +191,14 @@ This means you can drop a PBIP that contains internal SQL, schema names, or sens
 
 - A modern Chromium-based browser (Chrome / Edge 113+), Firefox 113+, or Safari 16.4+
 - The compressed-inline-data decoder uses the `DecompressionStream` API, which requires the versions above. Everything else works in slightly older browsers
-- Folder drop & picker rely on `webkitGetAsEntry()` and `<input type="file" webkitdirectory>` — supported in all modern browsers
+- Folder drop & picker rely on `webkitGetAsEntry()` and `<input type="file" webkitdirectory>` — supported in all modern browsers. When the page is opened from disk, Chrome and Edge read a dropped folder through `getAsFileSystemHandle()` instead
 
 ---
 
 ## Known limitations
 
 - **`cultures/*.tmdl` (Q&A linguistic schema) is deliberately not counted as usage.** Power BI auto-generates a synonym entity for every table and every column, so treating the linguistic schema as a reference would mark the entire model "used" and render the Unused tab meaningless. This is an intentional exclusion, not a gap.
-- **Translations and cultures** are present in TMDL but not surfaced.
-- **GroupRef (binning) and RoleRef (RLS)** are not specifically handled.
-- **Object-level security** (a role's `metadataPermission` / `columnPermission`) isn't read, and a role's members aren't shown — only its model permission and row filters.
+- **GroupRef (binning)** is not specifically handled.
 
 ---
 
@@ -221,7 +220,7 @@ The parsers, usage analysis and export have a test suite that needs nothing but 
 node tests/run.js
 ```
 
-It loads the app's own `<script>` from `pbip-explorer.html` into Node and runs every `tests/*.test.js`: the Unused-tab reference rules, report pages / visuals / bookmarks in both report formats, and a small project loaded end to end in both model formats. Fixtures mirror real PBIP files.
+It loads the app's own `<script>` from `pbip-explorer.html` into Node and runs every `tests/*.test.js`: the Unused-tab reference rules, report pages / visuals / bookmarks in both report formats, crafted hostile projects, and a small project loaded end to end in both model formats. Fixtures mirror real PBIP files.
 
 To check that a new test really fails without a fix, point the runner at an older copy of the page:
 

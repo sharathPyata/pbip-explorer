@@ -5,7 +5,7 @@
 const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
-const NAMES = ['App', 'processFiles', 'renderOverview', 'buildMarkdownExport', 'applyExportPreset', 'usageStatus'];
+const NAMES = ['App', 'processFiles', 'renderOverview', 'buildMarkdownExport', 'renderExport', 'applyExportPreset', 'usageStatus'];
 const col = (name) => [`\tcolumn ${name}`, '\t\tdataType: string', `\t\tsourceColumn: ${name}`];
 const project = (extra = {}) => ({
   'P.SemanticModel/definition/model.tmdl': 'model Model\n\tculture: en-US\n',
@@ -93,6 +93,22 @@ test('query names and Copilot text from the files render as text', async () => {
   hasNot(html, '<img src=x');
   hasNot(html, '<script>');
   has(html, '&lt;script&gt;alert(1)&lt;/script&gt;');
+});
+
+test('text that holds a Markdown code fence is exported inside a longer one', async () => {
+  const app = await load(project({ 'P.SemanticModel/TMDLScripts/Script 1.tmdl': 'createOrReplace\n\tmeasure A = ```\n\t\t1\n\t\t```' }));
+  const md = app.buildMarkdownExport(app.App.state.exportOpts);
+  has(md, '\n````tmdl\ncreateOrReplace\n\tmeasure A = ```\n\t\t1\n\t\t```\n````\n');
+});
+
+test('the export preview of a huge model is cut short; the export itself is not', async () => {
+  const app = await load(project({ 'P.SemanticModel/DAXQueries/Huge.dax': `EVALUATE {"${'x'.repeat(300000)}"}` }));
+  const box = app.element();
+  app.document.getElementById = id => (id === 'exportPreview' ? box : null);
+  app.renderExport();
+  eq(box.value.length, 200000, 'preview length');
+  has(app.App.els.exportContent.innerHTML, 'The preview stops after');
+  if (app.buildMarkdownExport(app.App.state.exportOpts).length < 300000) throw new Error('the export was cut too');
 });
 
 module.exports = tests;

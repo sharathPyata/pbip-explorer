@@ -82,4 +82,43 @@ test('a drop holding no project says so', async () => {
   has(app.toasts.join('\n'), 'No Power BI project found');
 });
 
+test("a repo's .git and node_modules folders aren't walked", async () => {
+  const app = loadApp(NAMES, { dom: true });
+  const walk = { found: 0, skipped: [] };
+  const files = await settles(app.getAllFilesFromEntry(entry('Repo', {
+    '.git': { HEAD: { content: 'ref' }, objects: { failList: true } }, node_modules: { x: { content: '' } }, P: { 'a.tmdl': { content: '' } },
+  }), '', walk), 'the walk');
+  eq([files.map(f => f._path), walk.skipped], [['Repo/P/a.tmdl'], []], 'files');
+});
+
+/* The same tree as FileSystemHandle objects, which is how Chrome lets a page opened from disk
+   (file://) read a drop; the entry beside it fails every read there. */
+function handle(name, spec) {
+  if (spec && (typeof spec.content === 'string' || spec.fail)) {
+    return { name, kind: 'file', getFile: async () => { if (spec.fail) throw new Error('NotReadableError'); return { name, text: async () => spec.content }; } };
+  }
+  return { name, kind: 'directory', async* values() {
+    if (spec.failList) throw new Error('NotAllowedError');
+    for (const [n, s] of Object.entries(spec)) yield handle(n, s);
+  } };
+}
+const diskDrop = (getHandle) => ({ preventDefault() {}, dataTransfer: { items: [
+  { webkitGetAsEntry: () => entry('Proj', { failList: true }), getAsFileSystemHandle: getHandle }] } });
+
+test('a folder dropped on a page opened from disk is read through its handle', async () => {
+  const app = loadApp(NAMES, { dom: true });
+  app.document.location = { protocol: 'file:' };
+  await settles(app.handleDrop(diskDrop(async () => handle('Proj', project))), 'the drop');
+  eq(app.App.state.tables.map(t => t.name), ['Sales'], 'tables');
+  has(app.toasts.join('\n'), "Couldn't read 2 files or folders");
+  has(app.toasts.join('\n'), 'Loaded 1 tables');
+});
+
+test('a handle the browser refuses falls back to the entry', async () => {
+  const app = loadApp(NAMES, { dom: true });
+  app.document.location = { protocol: 'file:' };
+  await settles(app.handleDrop(diskDrop(async () => { throw new Error('NotAllowedError'); })), 'the drop');
+  has(app.toasts.join('\n'), "Couldn't read 1 file or folder in the drop, so it was skipped — first: Proj/");
+});
+
 module.exports = tests;

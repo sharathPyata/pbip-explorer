@@ -199,4 +199,12 @@ test('export: dynamic title row (legacy)', () => {
   has(md, '### User Profile - Drill · hidden');
 });
 
+test("PBIR: a page folder that pages.json's pageOrder leaves out is still read, after the others", async () => {
+  const page = name => ({ name, displayName: name.toUpperCase() });
+  const { pages } = await X.parsePbirReport(Object.fromEntries(Object.entries({
+    'pages/pages.json': { pageOrder: ['p2', 'p1'] }, 'pages/p1/page.json': page('p1'), 'pages/p2/page.json': page('p2'), 'pages/p3/page.json': page('p3'),
+  }).map(([k, v]) => [`r.Report/definition/${k}`, { text: async () => JSON.stringify(v) }])), 'r.Report/definition/pages');
+  eq(pages.map(p => p.name), ['p2', 'p1', 'p3'], 'pages');
+});
+
 module.exports = tests;
