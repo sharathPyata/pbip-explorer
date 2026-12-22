@@ -220,6 +220,8 @@ The parsers, usage analysis and export have a test suite that needs nothing but 
 node tests/run.js
 ```
 
+GitHub runs it on every pull request and on `main` (`.github/workflows/tests.yml`).
+
 It loads the app's own `<script>` from `pbip-explorer.html` into Node and runs every `tests/*.test.js`: the Unused-tab reference rules, report pages / visuals / bookmarks in both report formats, crafted hostile projects, and a small project loaded end to end in both model formats. Fixtures mirror real PBIP files.
 
 To check that a new test really fails without a fix, point the runner at an older copy of the page:
