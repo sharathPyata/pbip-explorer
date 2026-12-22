@@ -1,7 +1,7 @@
 // Visual calculations, phone layouts, the report theme and custom visuals — PBIR and legacy. The
 // visual calculation's shape is the one microsoft/semantic-link-labs#848 quotes from a visual.json.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
 const NAMES = ['App', 'processFiles', 'parsePbirVisual', 'parseReport', 'renderOverview', 'renderPages',
@@ -74,27 +74,28 @@ test('mobile.json marks the page; theme and custom visuals come from report.json
   eq(rs[0].customVisuals, [{ type: 'ChicletSlicer1448559807354', kind: 'AppSource' }, { type: 'myPrivateVisual0123', kind: 'private' }], 'custom visuals');
 });
 
-test('the Overview: theme with its colors, custom visuals, mobile pages and visual calculations', async () => {
+test('the Summary: theme with its colors, custom visuals, mobile pages and visual calculations', async () => {
   const app = await load(project());
   app.renderOverview();
   const html = app.App.els.overviewContent.innerHTML;
-  has(html, '<strong>Theme:</strong> Contoso <span style="color:var(--text-3)">(custom, on CY24SU06)</span>');
+  const text = words(html);
+  has(text, 'Theme Contoso, its own, on top of CY24SU06');
   has(html, 'background:#118DFF');
   hasNot(html, 'background:url(x)');   // only hex colors become swatches
-  has(html, '<strong>Custom visuals (2):</strong> ChicletSlicer1448559807354 <span style="color:var(--text-3)">(AppSource)</span>');
-  has(html, '<strong>Mobile layout:</strong> 1 of 2 pages — Overview');
-  has(html, '<strong>Visual calculations:</strong> 1 in 1 visual — shown in the Pages tab');
+  has(text, 'Custom visuals ChicletSlicer1448559807354 (AppSource), myPrivateVisual0123 (private)');
+  has(text, 'Phone layout 1 of 2 pages: Overview');
+  has(text, 'Visual calculations 1 in 1 visual.');
 });
 
-test('the Pages tab: the calculation under its visual, findable by the page filter; the mobile pill', async () => {
+test('the Pages chapter: the calculation under its visual, findable by the filter; the phone layout', async () => {
   const app = await load(project());
   const p = app.App.state.pages[0], v = p.visuals[0];
-  const row = app.visualRowHtml(v, new Map(), '', null);
-  has(row, '<span class="visual-calc-name">ƒ Versus previous</span> = <span class="visual-calc-dax">[Sum of Amount] - PREVIOUS([Sum of Amount])</span>');
-  hasNot(row, 'select');
+  const row = app.visualRowHtml(v, new Map());
+  has(row, 'Calculated here: Versus previous = <code>[Sum of Amount] - PREVIOUS([Sum of Amount])</code>');
+  hasNot(words(row), 'select');
   eq([app.visualMatchesSearch(v, 'previous'), app.visualMatchesSearch(v, 'nothing')], [true, false], 'search');
-  has(app.pageFlagsHtml(p), 'mobile layout');
-  hasNot(app.pageFlagsHtml(app.App.state.pages[1]), 'mobile layout');
+  has(app.pageFlagsHtml(p), 'Has a phone layout');
+  hasNot(app.pageFlagsHtml(app.App.state.pages[1]), 'phone layout');
 });
 
 test('the export: theme, custom visuals, the mobile flag, and each visual calculation with its DAX', async () => {
@@ -116,7 +117,7 @@ test('a theme name or visual calculation from the files renders as text', async 
   const html = app.App.els.overviewContent.innerHTML;
   hasNot(html, '<img src=x');
   hasNot(html, 'onmouseover');
-  const row = app.visualRowHtml(app.App.state.pages[0].visuals[0], new Map(), '', null);
+  const row = app.visualRowHtml(app.App.state.pages[0].visuals[0], new Map());
   hasNot(row, '<b>bad</b>');
   has(row, '&lt;b&gt;bad&lt;/b&gt;');
 });

@@ -29,16 +29,16 @@ test("the page has no inline event handlers, which the policy would block", () =
   eq([html.slice(0, html.indexOf('<script')), app].flatMap(s => s.match(/<[a-z][^<>]*\son[a-z]+\s*=\s*["'][^"']*/gi) || []), [], 'handlers');
 });
 
-test("a column's data type is escaped on the Unused tab (crafted model.bim)", async () => {
+test("a column's data type is escaped in Not used (crafted model.bim)", async () => {
   const app = loadApp(['App', 'processFiles', 'renderUnused'], { dom: true });
   await app.processFiles(fileList({ 'X.SemanticModel/model.bim': { model: { tables: [{ name: 'T', columns: [{ name: 'C', dataType: EVIL }] }] } } }));
   app.renderUnused();
-  has(app.App.els.unusedContent.innerHTML, '&lt;img src=x');
+  has(app.App.els.unusedContent.innerHTML, '>C</button>');
   hasNot(app.App.els.unusedContent.innerHTML, EVIL);
 });
 
 test("a bookmark's targets that aren't a list are ignored, not written to the page (crafted bookmark)", async () => {
-  const app = loadApp(['App', 'processFiles', 'renderSinglePageDetail'], { dom: true });
+  const app = loadApp(['App', 'processFiles', 'renderPages'], { dom: true });
   await app.processFiles(fileList({
     'X.SemanticModel/definition/model.tmdl': 'model Model\n',
     'X.Report/definition.pbir': { datasetReference: { byPath: { path: '../X.SemanticModel' } } },
@@ -48,10 +48,9 @@ test("a bookmark's targets that aren't a list are ignored, not written to the pa
       explorationState: { activeSection: 'p1', sections: { p1: {} } } },
   }));
   Object.assign(app.App.state, { activePage: 'p1', pageBookmark: { p1: 0 } });
-  const root = app.element();
-  app.renderSinglePageDetail(root);
-  has(root.innerHTML, 'pageBookmarkSelect');
-  hasNot(root.innerHTML, EVIL);
+  app.renderPages();
+  has(app.App.els.pagesContent.innerHTML, 'pageBookmarkSelect');
+  hasNot(app.App.els.pagesContent.innerHTML, EVIL);
 });
 
 test('inline data that unpacks to far more than it takes up is refused, and ordinary data still opens', async () => {

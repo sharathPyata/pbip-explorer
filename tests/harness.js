@@ -74,6 +74,20 @@ function fileList(files) {
   }));
 }
 
+/* The words a reader sees in some HTML: tags out, entities back to characters, any run of white space
+   as one space. For checking what a chapter says without pinning down its markup. */
+function words(html) {
+  const chars = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' };
+  return html.replace(/<(?:"[^"]*"|'[^']*'|[^>"'])*>/g, ' ').replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, e) => chars[e])
+    .replace(/\s+/g, ' ').replace(/ ([,.:;)])/g, '$1').replace(/\( /g, '(').trim();
+}
+/* The page of one table, as goTo('tables', { table }) draws it. Needs App and renderTables. */
+function tablePage(app, name) {
+  app.App.state.activeTable = name;
+  app.renderTables();
+  return app.App.els.tablesContent.innerHTML;
+}
+
 function eq(got, want, what) {
   if (JSON.stringify(got) !== JSON.stringify(want)) {
     throw new Error(`${what}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
@@ -89,4 +103,4 @@ function suite() {
   return { tests, test: (name, fn) => tests.push({ name, fn }) };
 }
 
-module.exports = { loadApp, fileList, eq, has, hasNot, defined, suite };
+module.exports = { loadApp, fileList, words, tablePage, eq, has, hasNot, defined, suite };

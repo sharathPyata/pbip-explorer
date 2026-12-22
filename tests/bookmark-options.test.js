@@ -151,8 +151,8 @@ test('spotlight and focus mode are kept as modes of a shown visual', async () =>
   const b = byId.bmSpotlight;
   eq(b.modes, { chart: 'spotlight', table: 'focus' }, 'modes');
   eq(b.visuals.chart, 'shown', 'spotlight is shown');
-  has(X.visualRowHtml(item('chart'), groupsById, '', b), '>shown · spotlight</span>');
-  has(X.visualRowHtml(item('table'), groupsById, '', b), '>shown · focus</span>');
+  has(X.visualRowHtml(item('chart'), groupsById, { bookmark: b }), '>Shown in the spotlight</span>');
+  has(X.visualRowHtml(item('table'), groupsById, { bookmark: b }), '>Shown full screen</span>');
 });
 
 // ── Which page a bookmark shows on ───────────────────────────────────────────────────

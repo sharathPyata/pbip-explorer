@@ -4,7 +4,7 @@
 // on purpose: a crafted model.bim can put any string where Power BI would only ever write a word
 // or a number.
 'use strict';
-const { loadApp, eq, has, hasNot, defined, suite } = require('./harness');
+const { loadApp, tablePage, eq, has, hasNot, defined, suite } = require('./harness');
 const X = loadApp(['App', 'esc', 'highlightSql', 'parseTmslModel', 'renderTables', 'visualRowHtml'], { dom: true });
 const { tests, test } = suite();
 
@@ -21,7 +21,7 @@ test('highlightSql still colours strings, comments and keywords, with the quotes
   has(html, '<span style="color:#6a737d;font-style:italic">-- open &quot;ones&quot;</span>');
 });
 
-// A crafted model.bim: every one of these strings lands somewhere in the Tables view.
+// A crafted model.bim: every one of these strings lands somewhere in the Tables chapter.
 const bim = { model: { tables: [
   { name: 'Orders" onmouseover="alert(1)',
     columns: [{ name: 'OrderId', dataType: 'int64', sourceColumn: 'OrderId' }],
@@ -37,24 +37,21 @@ const bim = { model: { tables: [
     partitions: [{ name: 'cg', mode: 'import', source: { type: 'calculationGroup' } }] },
 ] } };
 
-/* Render the Tables view with `name` selected; returns the table list's and the detail pane's HTML. */
+/* The list of tables, and the page of the one called `name`. */
 function renderTable(name) {
   const { tables } = defined(X.parseTmslModel, 'parseTmslModel')(bim);
-  const detail = X.element();
-  X.document.getElementById = id => (id === 'tableDetail' ? detail : null);
-  Object.assign(X.App.state, { tables, relationships: [], expressions: {}, sources: [], usage: { byKey: {} }, activeTable: name, showHidden: true });
-  defined(X.renderTables, 'renderTables')();
-  return { list: X.App.els.tablesContent.innerHTML, detail: detail.innerHTML };
+  Object.assign(X.App.state, { tables, relationships: [], expressions: {}, sources: [], usage: { byKey: {} }, showHidden: true });
+  return { list: tablePage(X, null), detail: tablePage(X, name) };
 }
 
 test('the SQL "Copy" button carries the whole query, quotes included (Snowflake native query)', () => {
   has(renderTable('Orders" onmouseover="alert(1)').detail,
-    'data-copy-sql="SELECT &quot;OrderId&quot; FROM &quot;DB&quot;.&quot;ORDERS&quot; WHERE STATUS = &#39;open&#39;"');
+    'data-copy="SELECT &quot;OrderId&quot; FROM &quot;DB&quot;.&quot;ORDERS&quot; WHERE STATUS = &#39;open&#39;"');
 });
 
 test("a table name can't break out of its attributes", () => {
   const { list } = renderTable('Orders" onmouseover="alert(1)');
-  has(list, 'data-name="Orders&quot; onmouseover=&quot;alert(1)"');
+  has(list, 'data-table="Orders&quot; onmouseover=&quot;alert(1)"');
   hasNot(list, '" onmouseover=');   // a raw quote before it = the attribute was closed and a new one opened
 });
 
@@ -69,9 +66,10 @@ test('TMSL mode, precedence and ordinal render as text, not markup', () => {
   has(cg, '&lt;i&gt;2&lt;/i&gt;');
 });
 
-test("a visual's tabOrder can't break out of its tooltip attribute", () => {
+test("a visual's tabOrder renders as text", () => {
   const html = defined(X.visualRowHtml, 'visualRowHtml')({ id: 'v1', type: 'card', fields: [], x: 0, y: 0, z: 0, width: 1, height: 1,
-    tabOrder: '" onmouseover="alert(1)', parentGroup: '', isHidden: false, title: 'T', titleExpr: '', text: '' }, new Map(), '');
+    tabOrder: '" onmouseover="alert(1)', parentGroup: '', isHidden: false, title: 'T', titleExpr: '', text: '' }, new Map(), { details: true });
+  has(html, 'tab &quot; onmouseover=&quot;alert(1)');
   hasNot(html, '" onmouseover=');
 });
 

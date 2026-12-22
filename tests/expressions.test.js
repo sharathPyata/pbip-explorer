@@ -8,7 +8,7 @@
 // microsoft/finops-toolkit (a function TMDL fences because a line ends in a space). A parameter of
 // any type is an input to queries, not a data source.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
 const CSV_LOCATION = '"https://raw.githubusercontent.com/pbi-tools/sales-sample/data/" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]';
@@ -62,7 +62,7 @@ test("an expression's M stops at its own properties and leaves out TMDL's fence 
   eq([bim.DatabaseQuery.sourceM, bim.ftk_DatetimeToJulianDate.sourceM], [ex.DatabaseQuery.sourceM, ex.ftk_DatetimeToJulianDate.sourceM], 'model.bim');
 });
 
-test('parameters still feed their connectors; the Sources tab and the export show only the M', async () => {
+test('parameters still feed their connectors; the Sources chapter and the export show only the M', async () => {
   const app = loadApp(['App', 'processFiles', 'renderSources', 'buildMarkdownExport', 'esc'], { dom: true });
   await app.processFiles(fileList(project));
   const s = app.App.state;
@@ -73,7 +73,7 @@ test('parameters still feed their connectors; the Sources tab and the export sho
   ], 'sources');
   app.renderSources();
   const html = app.App.els.sourcesContent.innerHTML;
-  for (const lines of [DATABASE_QUERY, JULIAN_DATE]) has(html, `<pre class="m-code" style="margin:0 12px 10px">${app.esc(lines.join('\n'))}</pre>`);
+  for (const lines of [DATABASE_QUERY, JULIAN_DATE]) has(html, `<pre class="code">${app.esc(lines.join('\n'))}</pre>`);
   const md = app.buildMarkdownExport(s.exportOpts);
   const sources = md.slice(md.indexOf('## Data sources'), md.indexOf('## Tables'));
   has(sources, `**Expression: DatabaseQuery**\n\n\`\`\`m\n${DATABASE_QUERY.join('\n')}\n\`\`\``);
@@ -84,7 +84,7 @@ test('parameters still feed their connectors; the Sources tab and the export sho
   for (const text of [html, sources]) for (const prop of ['lineageTag', 'queryGroup', 'annotation']) hasNot(text, prop);
 });
 
-test('a number, date/time, logical or null parameter gets no source card and isn\'t counted', async () => {
+test('a number, date/time, logical or null parameter isn\'t listed as a source and isn\'t counted', async () => {
   const app = loadApp(['App', 'processFiles', 'renderOverview', 'buildMarkdownExport'], { dom: true });
   await app.processFiles(fileList({
     'P.SemanticModel/definition/model.tmdl': 'model Model\n\tculture: en-US\n',
@@ -108,8 +108,8 @@ test('a number, date/time, logical or null parameter gets no source card and isn
   eq(s.sources.map(src => [src.type, src.server, src.queries, src.expressions.map(e => e.name)]),
     [['sql-server', 'sql.contoso.com / SalesDb', ['Sales'], []]], 'sources');
   app.renderOverview();
-  const tile = app.App.els.overviewContent.innerHTML.match(/Data Sources<\/div>\s*<div class="tile-value">(\d+)</);
-  eq([tile && tile[1], app.App.els.cSources.textContent], ['1', '1'], 'Overview tile, Sources badge');
+  has(words(app.App.els.overviewContent.innerHTML), 'What is inside 1 Sources sql.contoso.com (SQL Server database). Plus 5 parameters.');
+  eq(app.App.els.cSources.textContent, '1', 'the count beside Sources');
   has(app.buildMarkdownExport({ summary: true }), '| Data sources | 1 |');
 });
 

@@ -112,11 +112,9 @@ test('preview: a visual the bookmark leaves alone shows its saved state; a group
     { state: 'hidden', sets: false },   // outside the selection: as saved, hidden
   ], 'effects');
   eq(X.bookmarkState(open, visuals[0], false, groupsById), '', 'the export still reads the panel visual as untouched');
-  const rows = visuals.map(x => X.visualRowHtml(x, groupsById, '', open));
-  has(rows[2], '>shown · unchanged</span>');
-  has(rows[3], '>hidden · unchanged</span>');
-  has(rows[0], '<span class="usage-pill shown" title="Shown under this bookmark">shown</span>');
-  eq(rows.map(r => r.includes('visual-item untouched')), [false, true, false, true], 'faded = hidden once it applies');
+  const rows = visuals.map(x => X.visualRowHtml(x, groupsById, { bookmark: open }));
+  eq(rows.map(r => (r.match(/<span class="chip"[^>]*>([^<]*)</) || [])[1]), ['Shown', 'Hidden', undefined, 'Hidden, as before'], 'what the bookmark does to each');
+  eq(rows.map(r => r.startsWith('<tr class="off">')), [false, true, false, true], 'dimmed = hidden once it applies');
 });
 
 test('legacy: folders flattened, nested group states flattened, page per bookmark', () => {

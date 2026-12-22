@@ -3,7 +3,7 @@
 // field parameters, perspectives — in both report formats. A reference from something nobody uses
 // is listed but marked unused; a measure nothing names gets an empty panel. Statuses don't change.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
 const NAMES = ['App', 'processFiles', 'usageStatus', 'renderMeasures'];
@@ -97,26 +97,27 @@ for (const [format, files] of [['PBIR', pbir()], ['legacy report.json', legacy()
   });
 }
 
-test('the Measures tab: a usage summary on each measure, the panel when opened', async () => {
+test('the Measures chapter: where each measure is used, with every place listed once opened', async () => {
   const app = await load(pbir());
   app.renderMeasures();
   let html = app.App.els.measuresContent.innerHTML;
-  has(html, '▸ 1 visual · 3 filters · 1 format setting · 1 bookmark · 1 in DAX · 1 field parameter · 1 perspective</button>');
-  has(html, '▸ 1 in DAX</button>');   // Old
-  has(html, '▸ no uses</button>');    // Dead (and Margin)
+  has(words(html), "Total Used on Overview See where it's used (9)");
+  has(words(html), "Old Only in formulas nothing uses See where it's used (1)");
+  has(words(html), 'Dead Not used [Old] + 1');   // nothing names it, so there's nothing to open
   hasNot(html, 'class="usage-panel"');   // closed by default
   app.App.state.usageOpen.add('Sales.Total');
   app.App.state.usageOpen.add('Sales.Old');
   app.App.state.usageOpen.add('Sales.Dead');
   app.renderMeasures();
   html = app.App.els.measuresContent.innerHTML;
-  has(html, '▾ 1 visual · 3 filters');
-  has(html, '<div class="usage-sec-title">Visuals <span class="usage-count">1</span></div>');
-  has(html, '<a class="usage-page" data-page="0" title="Open this page">Overview</a> · <span class="usage-what">Total card</span> <span class="usage-detail">card · Values</span>');
-  has(html, '<li><span class="usage-what">report filter</span></li>');
-  has(html, '<span class="usage-what">[Dead]</span> <span class="usage-detail">measure in Sales</span> <span class="usage-pill"');
-  has(html, 'Nothing uses this measure');
-  const order = ['Visuals', 'Filters', 'Formatting', 'Bookmarks', 'DAX', 'Field parameters', 'Perspectives'].map(t => html.indexOf(`usage-sec-title">${t} `));
+  const text = words(html);
+  has(text, "Hide where it's used (9)");
+  has(html, '<li><button type="button" class="link" data-view="pages" data-page="p1">Overview</button>: Total card');
+  has(text, 'Visuals (1) Overview: Total card (card, Values)');
+  has(text, 'Filters (3) Overview: page filter Overview: Total card (card, visual filter) report filter');
+  has(text, 'Formulas (1) [Dead] (measure in Sales) Not used itself');
+  eq((html.match(/class="usage-panel"/g) || []).length, 2, 'panels open');
+  const order = ['Visuals', 'Filters', 'Formatting', 'Bookmarks', 'Formulas', 'Field parameters', 'Perspectives'].map(t => html.indexOf(`<strong>${t} (`));
   eq(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), true, 'sections in order');
 });
 

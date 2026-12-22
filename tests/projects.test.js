@@ -4,7 +4,7 @@
 // Shared.Dataset model), Fabric Git exports with bare "SemanticModel" folders or live-connected
 // reports beside their model (microsoft/fabric-toolbox), and Power BI's own side-by-side projects.
 'use strict';
-const { loadApp, fileList, eq, has, defined, suite } = require('./harness');
+const { loadApp, fileList, words, eq, has, defined, suite } = require('./harness');
 const { tests, test } = suite();
 
 const NAMES = ['App', 'processFiles', 'discoverProjects', 'pickProject', 'usageStatus', 'buildMarkdownExport', 'renderOverview'];
@@ -112,7 +112,7 @@ test('a live-connected report pairs with the model its connection names, when th
   eq(['Costs.Amount', 'Costs.Spare'].map(app.usageStatus), ['used', 'unused'], 'usage');
   eq(app.App.state.liveReports, [{ name: 'FCA_Core_Report', model: 'FCA_Core_SM', workspace: 'Focus' }], 'noted as live-connected');
   defined(app.renderOverview, 'renderOverview')();
-  has(app.App.els.overviewContent.innerHTML, '<strong>Live-connected:</strong> FCA_Core_Report (to FCA_Core_SM in Focus)');
+  has(words(app.App.els.overviewContent.innerHTML), 'Connected live FCA_Core_Report (to FCA_Core_SM in Focus), paired with this model because the name matches');
 });
 
 test("the model's .platform display name matches too; no match, or two matches, stays report-only", async () => {
