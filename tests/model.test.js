@@ -198,4 +198,30 @@ test("a table or shared query named in a string, a comment, a [field] or a dotte
   eq(kind(['let', '    Source = Staging', 'in', '    Source']), 'sql-server via Staging', 'a shared query');
 });
 
+test("a quoted name may hold an '=' (TMDL)", () => {
+  const { parseTable } = loadApp(['parseTable']);
+  const t = parseTable("table S\n\tmeasure 'A >= B' = SUM(S[X])\n\n\tcolumn X\n\t\tdataType: int64\n\n\tcolumn 'X = 1' = S[X] = 1\n\t\tdataType: boolean\n");
+  eq(t.measures.map(m => [m.name, m.dax]), [['A >= B', 'SUM(S[X])']], 'measures');
+  eq(t.columns.map(c => c.name), ['X', 'X = 1'], 'columns');
+});
+
+test("a calculation item's format string is read when it starts on the next line", () => {
+  const { parseTable } = loadApp(['parseTable']);
+  const t = parseTable(['table TI', '', '\tcalculationGroup', '', '\t\tcalculationItem YTD = SELECTEDMEASURE()', '',
+    '\t\t\tformatStringDefinition =', '\t\t\t\t\tVAR f = MAX(Cur[Fmt])', '\t\t\t\t\tRETURN f', '', '\tcolumn Name', '\t\tdataType: string', ''].join('\n'));
+  eq(t.calcItems.map(i => [i.name, i.formatStringDefinition]), [['YTD', 'VAR f = MAX(Cur[Fmt])\nRETURN f']], 'calc item');
+});
+
+test('a table split over two files keeps its partitions and storage mode', async () => {
+  const app = loadApp(NAMES, { dom: true });
+  await app.processFiles(fileList({
+    'P.SemanticModel/definition/model.tmdl': 'model Model\n',
+    'P.SemanticModel/definition/tables/a.tmdl': 'table Sales\n\tmeasure A = 1\n',
+    'P.SemanticModel/definition/tables/b.tmdl': 'table Sales\n\tcolumn X\n\t\tdataType: string\n\t\tsourceColumn: X\n\n\tpartition p1 = m\n\t\tmode: directQuery\n\t\tsource = let Source = Sql.Database("h","d") in Source\n',
+  }));
+  const [t, ...others] = app.App.state.tables;
+  eq(others.length, 0, 'other tables');
+  eq([t.measures.length, t.columns.length, t.partitions.length, t.mode], [1, 1, 1, 'directQuery'], 'merged table');
+});
+
 module.exports = tests;

@@ -277,4 +277,38 @@ test("a measure's format string, KPI and detail rows are read, and count while t
   status('Sales.Currency', 'unused');
 });
 
+// ── Calculated tables, and names DAX writes in full ──────────────────────────────────
+test('a field parameter keeps its measures used, and the columns those measures read', () => {
+  analyze({
+    tables: [table('Sales', col('Id'), col('Amount'), ['\tmeasure Total = SUM(Sales[Amount])']),
+      table('Pick', col('Pick'), ['\tpartition Pick = calculated', '\t\tmode: import', '\t\tsource = {("Total", NAMEOF(\'Sales\'[Total]), 0)}'])],
+    pages: onPage('Pick.Pick'),
+  });
+  status('Sales.Total', 'used');
+  status('Sales.Amount', 'used');
+  status('Sales.Id', 'unused');
+});
+
+test("a used calculated table's DAX uses what it names; an unused one's doesn't", () => {
+  const tables = [table("'Sales Data'", col('Region'), col('Amt'), col('Spare'), ["\tmeasure Total = SUM('Sales Data'[Amt])"]),
+    table('Calc', col('Region'), ['\tpartition Calc = calculated', '\t\tmode: import',
+      '\t\tsource = ADDCOLUMNS(VALUES(\'Sales Data\'[Region]), "x", [Total])'])];
+  analyze({ tables, pages: onPage('Calc.Region') });
+  for (const f of ['Region', 'Total', 'Amt']) status(`Sales Data.${f}`, 'used');
+  status('Sales Data.Spare', 'unused');
+  analyze({ tables });
+  status('Sales Data.Region', 'unused');
+});
+
+test('an accented table name without quotes, and ]] in a column name, are references', () => {
+  analyze({
+    tables: [table('Umsätze', col('Betrag'), col("'Wert [EUR]'"), col('Rest'),
+      ["\tmeasure M = SUM(Umsätze[Betrag]) + SUM('Umsätze'[Wert [EUR]]])"])],
+    pages: onPage('Umsätze.M'),
+  });
+  status('Umsätze.Betrag', 'used');
+  status('Umsätze.Wert [EUR]', 'used');
+  status('Umsätze.Rest', 'unused');
+});
+
 module.exports = tests;

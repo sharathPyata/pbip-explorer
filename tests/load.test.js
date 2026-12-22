@@ -85,4 +85,14 @@ test('TMSL model.bim + legacy report.json load to the same state', async () => {
   expectSameModel(await load(tmslLegacy), 'TMSL');
 });
 
+test('a project that fails to load leaves the one already open as it was', async () => {
+  const app = await load(tmdlPbir);
+  const { console: log } = globalThis, error = log.error;
+  log.error = () => {};
+  try { await app.processFiles(fileList({ 'Q/Q.SemanticModel/model.bim': '{ broken' })); } finally { log.error = error; }
+  const s = app.App.state;
+  eq([s.projectName, s.tables.map(t => t.name), s.pages.length, s.bookmarks.length], ['P', ['Sales'], 1, 1], 'state');
+  eq(app.usageStatus('Sales.Amount'), 'used', 'usage');
+});
+
 module.exports = tests;

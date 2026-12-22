@@ -11,7 +11,7 @@ const path = require('path');
 const { eq, has, suite } = require('./harness');
 const { loadModels, buildFacts, buildTasks } = require('../lineage/model');
 const { classify } = require('../lineage/dax');
-const { writeModel, outputDir } = require('../lineage/extract');
+const { writeModel, outputDir, safeName } = require('../lineage/extract');
 const { buildLineage, usageOf } = require('../lineage/build-excel');
 const { writeXlsx, colLetter } = require('../lineage/xlsx');
 const { tests, test } = suite();
@@ -311,6 +311,10 @@ test('the .xlsx writer: a deflated zip of the workbook parts, sheets named and f
   eq(Object.keys(parts), ['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml', 'xl/worksheets/sheet1.xml'], 'parts');
   has(parts['xl/workbook.xml'], '<sheet name="Lineage"');
   for (const s of ['<autoFilter ref="A1:B2"/>', 'Total &lt;Sales&gt;', '<t xml:space="preserve">a\nb</t>', 'state="frozen"']) has(parts['xl/worksheets/sheet1.xml'], s);
+});
+
+test("a model's folder name can't lead out of the output folder", () => {
+  eq(['Sales', 'a/b:c', '..', '.', '...', '', '../x'].map(safeName), ['Sales', 'a_b_c', '_', '_', '_', 'model', '.._x'], 'folder names');
 });
 
 module.exports = tests;

@@ -163,4 +163,14 @@ test('translations and member names from the files render as text', async () => 
   has(views.tables, '&lt;img src=x onerror=alert(1)&gt;');
 });
 
+test("a hierarchy's translated name is shown with the table's other translations", async () => {
+  const app = await load({
+    'P.SemanticModel/definition/model.tmdl': 'model Model\n',
+    'P.SemanticModel/definition/tables/Date.tmdl': ['table Date', ...col('Year'), '', '\thierarchy Calendar', '\t\tlevel Year', '\t\t\tcolumn: Year'].join('\n'),
+    'P.SemanticModel/definition/cultures/fr-FR.tmdl': ['culture fr-FR', '\ttranslations', '\t\tmodel Model', '\t\t\ttable Date',
+      '\t\t\t\thierarchy Calendar', '\t\t\t\t\tcaption: Calendrier'].join('\n'),
+  });
+  has(tableDetail(app, 'Date'), 'Calendrier');
+});
+
 module.exports = tests;
