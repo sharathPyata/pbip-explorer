@@ -1,11 +1,11 @@
 // Object-level security, role members and translations — the TMDL and model.bim shapes from
 // Microsoft's TMDL reference (role members, cultures/pt-PT) and the TOM ColumnPermission /
-// TablePermission objects. Shown in the Tables tab, the Overview, the header search and the export.
+// TablePermission objects. Shown on the tables' pages, in the Summary, the look-up and the export.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, tablePage, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
-const NAMES = ['App', 'processFiles', 'parseRoleTmdl', 'parseCultureTmdl', 'parseTmslModel', 'renderTableDetail',
+const NAMES = ['App', 'processFiles', 'parseRoleTmdl', 'parseCultureTmdl', 'parseTmslModel', 'renderTables',
   'renderOverview', 'buildMarkdownExport', 'runGlobalSearch', 'roleHides'];
 
 const col = (name) => [`\tcolumn ${name}`, '\t\tdataType: string', `\t\tsourceColumn: ${name}`];
@@ -40,13 +40,6 @@ async function load(files) {
   const app = loadApp(NAMES, { dom: true });
   await app.processFiles(fileList(files));
   return app;
-}
-function tableDetail(app, name) {
-  const detail = app.element();
-  app.document.getElementById = id => (id === 'tableDetail' ? detail : null);
-  app.App.state.activeTable = name;
-  app.renderTableDetail();
-  return detail.innerHTML;
 }
 
 test('a role file: its row filter, the objects it hides, and its members', () => {
@@ -103,42 +96,42 @@ test('model.bim: column and table permissions, members and cultures, to the same
   ], 'cultures');
 });
 
-test('the Tables tab: secured columns, a hidden table, and the translations block', async () => {
+test('a table\'s page: secured columns, a hidden table, and the translations block', async () => {
   const app = await load(project());
-  const store = tableDetail(app, 'Store');
-  has(store, 'secured from Store Managers');
-  has(store, 'Object-level security');
-  has(store, 'translated into pt-PT');
-  has(store, '<th>pt-PT</th>');
-  has(store, 'Total de Vendas');
-  has(store, 'folder: Métricas Base');
-  has(store, 'Cidade da loja');
-  has(store, 'filtered by 1 security role');
-  const payroll = tableDetail(app, 'Payroll');
-  has(payroll, 'hidden from role Store Managers');
-  has(payroll, '<strong>the whole table</strong>');
-  hasNot(payroll, 'Row-level security');   // hiding a table isn't a row filter
+  const store = tablePage(app, 'Store');
+  const text = words(store);
+  has(text, "Margin Can't be seen by Store Managers");
+  has(text, "What some roles can't see For people in these roles");
+  has(text, 'Translated into pt-PT');
+  has(text, 'Translations Name pt-PT Store Table Loja');
+  has(text, 'Sales Amount Measure Total de Vendas Folder: Métricas Base');
+  has(text, 'Cidade da loja');
+  has(text, 'Rows limited by Store Managers');
+  const payroll = tablePage(app, 'Payroll');
+  has(words(payroll), 'Hidden from Store Managers');
+  has(words(payroll), 'Hidden From The whole table Store Managers');
+  hasNot(payroll, 'Who sees which rows');   // hiding a table isn't a row filter
   hasNot(payroll, 'Translations');
 });
 
-test('the Overview: what each role filters and hides, its members, and each culture', async () => {
+test('the Summary: what each role filters and hides, its members, and each culture', async () => {
   const app = await load(project());
   app.renderOverview();
-  const html = app.App.els.overviewContent.innerHTML;
-  has(html, 'Store Managers <span style="color:var(--text-3)">(filters Store; hides 2 objects; 3 members)</span>');
-  has(html, '<strong>Translations (1):</strong> pt-PT <span style="color:var(--text-3)">(5 objects)</span>');
+  const text = words(app.App.els.overviewContent.innerHTML);
+  has(text, 'Store Managers (limits the rows of Store, hides 2 tables or columns, has 3 members).');
+  has(text, 'Translations pt-PT (5 names).');
 });
 
-test('the header search finds a translated caption and an OLS-only role', async () => {
+test('the look-up finds a translated caption and an OLS-only role', async () => {
   const app = await load(project({
     'P.SemanticModel/definition/roles/Auditors.tmdl': 'role Auditors\n\ttablePermission Payroll\n\t\tmetadataPermission: none\n',
   }));
   app.App.state.searchTerm = 'margem';
   app.runGlobalSearch();
-  has(app.App.els.searchPanel.innerHTML, 'pt-PT · column Store[Margin]');
+  has(words(app.App.els.searchPanel.innerHTML), 'Margem pt-PT for the column Store[Margin]');
   app.App.state.searchTerm = 'auditors';
   app.runGlobalSearch();
-  has(app.App.els.searchPanel.innerHTML, 'secures Payroll');
+  has(words(app.App.els.searchPanel.innerHTML), 'Auditors Security role, hides Payroll');
 });
 
 test('the export: members and hidden objects per role, and a Translations section with its own toggle', async () => {
@@ -158,7 +151,7 @@ test('translations and member names from the files render as text', async () => 
     'P.SemanticModel/definition/cultures/xx.tmdl': 'culture xx\n\ttranslations\n\t\tmodel Model\n\t\t\ttable Store\n\t\t\t\tcaption: <img src=x onerror=alert(1)>\n',
   }));
   app.renderOverview();
-  const views = { tables: tableDetail(app, 'Store'), overview: app.App.els.overviewContent.innerHTML };
+  const views = { tables: tablePage(app, 'Store'), overview: app.App.els.overviewContent.innerHTML };
   for (const [view, html] of Object.entries(views)) if (html.includes('<img src=x')) throw new Error(`${view}: unescaped`);
   has(views.tables, '&lt;img src=x onerror=alert(1)&gt;');
 });
@@ -170,7 +163,7 @@ test("a hierarchy's translated name is shown with the table's other translations
     'P.SemanticModel/definition/cultures/fr-FR.tmdl': ['culture fr-FR', '\ttranslations', '\t\tmodel Model', '\t\t\ttable Date',
       '\t\t\t\thierarchy Calendar', '\t\t\t\t\tcaption: Calendrier'].join('\n'),
   });
-  has(tableDetail(app, 'Date'), 'Calendrier');
+  has(tablePage(app, 'Date'), 'Calendrier');
 });
 
 module.exports = tests;

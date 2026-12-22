@@ -5,7 +5,7 @@
 // sample (and the older version-1 form with pbiModelDatabaseName), and the legacy report-level
 // measures (config.modelExtensions) of maleek004/WWI-in-Fabric.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, defined, suite } = require('./harness');
+const { loadApp, fileList, words, eq, has, hasNot, defined, suite } = require('./harness');
 const { tests, test } = suite();
 
 const NAMES = ['App', 'processFiles', 'pickProject', 'buildMarkdownExport', 'reportFieldsUsed', 'usageStatus',
@@ -116,7 +116,7 @@ test('the picker labels a report-only choice with its connection', async () => {
   eq(app.App.state.reportOnly, true, 'loaded the report');
 });
 
-/* Render every tab of a loaded report-only project; returns each tab's HTML by name. */
+/* Render every chapter of a loaded report-only project; returns each one's HTML by name. */
 function renderTabs(app) {
   const html = {};
   for (const [tab, fn, el] of [['overview', 'renderOverview', 'overviewContent'], ['sources', 'renderSources', 'sourcesContent'],
@@ -128,23 +128,24 @@ function renderTabs(app) {
   return html;
 }
 
-test('the tabs: Overview shows the connection, model tabs say where the model is, Unused becomes Fields used', async () => {
+test('the chapters: Summary shows the connection, the empty ones say where the model is, Not used becomes Fields used', async () => {
   const app = await load(thinPbir);
-  const unusedTab = { firstChild: { nodeValue: 'Unused ' } };
+  const unusedTab = { firstChild: { nodeValue: 'Not used ' } };
   app.document.querySelector = sel => (sel === '.nav-tab[data-view="unused"]' ? unusedTab : null);
   defined(app.updateCounts, 'updateCounts')();
   eq([unusedTab.firstChild.nodeValue, app.App.els.cMeasures.textContent, app.App.els.cUnused.textContent], ['Fields used ', '1', '4'], 'nav');
 
   const html = renderTabs(app);
-  has(html.overview, '<strong>Workspace:</strong> Finance Workspace');
-  has(html.overview, '<strong>Semantic model ID:</strong> 11111111-2222-3333-4444-555555555555');
+  const text = Object.fromEntries(Object.entries(html).map(([tab, h]) => [tab, words(h)]));
+  has(text.overview, 'Workspace Finance Workspace');
+  has(text.overview, 'Semantic model ID 11111111-2222-3333-4444-555555555555');
   for (const tab of ['sources', 'tables', 'relationships']) has(html[tab], 'live-connected to <strong>Cost Model</strong> in <strong>Finance Workspace</strong>');
-  has(html.measures, 'Report-level measures: defined in this report');
-  has(html.measures, 'Margin %');
-  has(html.unused, '<strong>4</strong> of 4 fields');
-  has(html.unused, 'Revenue<span class="reason">— report measure [Margin %]</span>');
-  has(html.unused, 'Year<span class="reason">— filters, bookmarks or other settings</span>');
-  has(html.unused, 'Category<span class="reason">— 1 visual</span>');
+  has(text.measures, 'These are report-level measures: defined in this report, not its semantic model.');
+  has(text.measures, 'Margin % DIVIDE([Total Cost]');
+  has(text.unused, '4 of 4 fields');
+  has(text.unused, 'Costs Revenue Report measure [Margin %]');
+  has(text.unused, 'Calendar Year Filters, bookmarks or other settings');
+  has(text.unused, 'Product Category 1 visual');
 });
 
 test('a report-only project whose connection and fields are hostile renders them as text', async () => {

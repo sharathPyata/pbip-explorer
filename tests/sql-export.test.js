@@ -4,10 +4,10 @@
 // partition's source is the SQL itself. SQL a table runs through a shared query or parameter goes
 // under that table too, so each table's SQL is in one place. Tables + SQL exports just that.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, tablePage, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
-const NAMES = ['App', 'processFiles', 'buildMarkdownExport', 'applyExportPreset', 'renderTableDetail',
+const NAMES = ['App', 'processFiles', 'buildMarkdownExport', 'applyExportPreset', 'renderTables',
   'tableSqlQueries', 'expressionSqlQueries', 'parseTmslModel'];
 
 const table = (name, partitions, extra = []) => [`table ${name}`, ...extra,
@@ -131,20 +131,16 @@ test("model.bim: a query partition's source is its SQL", () => {
     [['Query partition', 'SELECT a,\n       b\nFROM dbo.Legacy', ['Legacy']]], 'queries');
 });
 
-test('the Tables tab shows every partition\'s SQL and says which partition each is in', async () => {
+test('a table\'s page shows every partition\'s SQL and says which partition each is in', async () => {
   const app = await load();
-  const detail = app.element();
-  app.document.getElementById = id => (id === 'tableDetail' ? detail : null);
-  app.App.state.activeTable = 'Returns';
-  app.renderTableDetail();
-  has(detail.innerHTML, '2 queries</span>');
-  has(detail.innerHTML, 'partitions Returns-2024, Returns-2025; incremental refresh source</span>');
-  has(detail.innerHTML, 'partition Returns-Archive</span>');
+  const returns = tablePage(app, 'Returns');
+  eq((returns.match(/data-copy="/g) || []).length, 2, 'queries');
+  has(returns, 'partitions Returns-2024, Returns-2025; incremental refresh source</span>');
+  has(returns, 'partition Returns-Archive</span>');
   // A table with one partition shows its SQL as before, without naming the partition.
-  app.App.state.activeTable = 'Orders';
-  app.renderTableDetail();
-  has(detail.innerHTML, 'Native Query</span>');
-  hasNot(detail.innerHTML, 'partition Orders</span>');
+  const orders = tablePage(app, 'Orders');
+  has(orders, 'Native Query</span>');
+  hasNot(orders, 'partition Orders</span>');
 });
 
 module.exports = tests;

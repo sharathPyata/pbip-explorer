@@ -5,7 +5,7 @@
 // (CSV_Location, Environment), SamplePBIP (RangeStart, Randomizer, the RAW-* queries), FHSQLMonitor
 // (Data load list) and finops-toolkit (a logical parameter).
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, tablePage, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
 const table = (name, m, extra = []) => [`table '${name.replace(/'/g, "''")}'`, ...extra, '\tcolumn Id', '\t\tdataType: int64', '\t\tsourceColumn: Id',
@@ -16,7 +16,7 @@ const model = (expressions, tables) => ({
   ...Object.fromEntries(tables.map(([name, m, extra], i) => [`P.SemanticModel/definition/tables/T${i}.tmdl`, table(name, m, extra)])),
 });
 async function load(files) {
-  const app = loadApp(['App', 'processFiles', 'renderSources', 'modelParameters', 'buildMarkdownExport', 'applyExportPreset', 'renderTableDetail'], { dom: true });
+  const app = loadApp(['App', 'processFiles', 'renderSources', 'modelParameters', 'buildMarkdownExport', 'applyExportPreset', 'renderTables'], { dom: true });
   await app.processFiles(fileList(files));
   return app;
 }
@@ -58,25 +58,20 @@ test('the parameters: type, value and suggested values, description, and the tab
 
   app.renderSources();
   const html = app.App.els.sourcesContent.innerHTML;
-  has(html, '<div class="section-title">Parameters <span');
-  const row = name => { const at = html.indexOf(`<td style="font-weight:600">${name}`); return at < 0 ? '' : html.slice(at, html.indexOf('</tr>', at)); };
-  has(row('CSV_Location'), 'Where the CSV files are');
-  has(row('CSV_Location'), '<span class="data-type string">Text</span>');
-  has(row('CSV_Location'), '<td style="overflow-wrap:anywhere">https://raw.githubusercontent.com/pbi-tools/sales-sample/data/</td>');
-  for (const t of ['Customer', 'Sales', 'Summary']) has(row('CSV_Location'), `<span class="chip" data-table="${t}">${t}</span>`);
-  has(row('CSV_Location'), '<span class="flag">queries: RAW-Sales</span>');
-  has(row('Environment'), 'one of: DEV, QUAL, PRD');
-  has(row('RangeStart'), '<span class="data-type dateTime">DateTime</span>');
-  has(row('RangeStart'), '>2020-01-01</td>');
-  has(row('Data load list'), '<span class="flag">null</span>');
-  has(row('Data load list'), '<span class="flag">+1 hidden</span>');   // Staging is hidden
-  hasNot(row('Data load list'), 'data-table="Staging"');
-  has(row('Remove Duplicate Resource IDs'), 'one of: false, true');
-  has(row('Remove Duplicate Resource IDs'), '<span class="flag">not used</span>');
+  has(html, '<h2>Parameters</h2>');
+  const row = name => { const at = html.indexOf(`<th scope="row">${name}`); return at < 0 ? '' : words(html.slice(at, html.indexOf('</tr>', at))); };
+  eq(['CSV_Location', 'Environment', 'RangeStart', 'Data load list', 'Remove Duplicate Resource IDs'].map(row), [
+    'CSV_Location Where the CSV files are Text https://raw.githubusercontent.com/pbi-tools/sales-sample/data/ Customer Sales Summary Query RAW-Sales',
+    'Environment Text DEV One of: DEV, QUAL, PRD Sales Summary',
+    'RangeStart Date and time 2020-01-01 Sales Summary',
+    'Data load list Text null 1 hidden table',   // Staging is hidden
+    'Remove Duplicate Resource IDs True or false false One of: false, true Not used',
+  ], 'rows');
+  has(html, '<button type="button" class="link" data-view="tables" data-table="Customer">Customer</button>');
 
   s.showHidden = true;
   app.renderSources();
-  has(app.App.els.sourcesContent.innerHTML, '<span class="chip" data-table="Staging">Staging</span>');
+  has(app.App.els.sourcesContent.innerHTML, '<button type="button" class="link" data-view="tables" data-table="Staging">Staging</button>');
 });
 
 test('the export: a Parameters section after Data sources, its own toggle, and a count in the summary', async () => {
@@ -144,28 +139,24 @@ for (const [format, files] of [['TMDL', loadedTmdl], ['TMSL', loadedTmsl]]) {
       ['Server name', true, 'Text', '"localhost"', ['Date', 'Waits'], 'The SQL Server instance to read'],
     ], 'parameters');
     app.renderSources();
-    has(app.App.els.sourcesContent.innerHTML, '<td style="font-weight:600">Server name<div class="flag" style="font-weight:400;margin-top:3px">loaded as a table</div>');
+    has(words(app.App.els.sourcesContent.innerHTML), 'Server name Loaded as a table The SQL Server instance to read Text localhost Date Waits');
     has(app.buildMarkdownExport(s.exportOpts), '### Server name\n\nThe SQL Server instance to read\n\n- **Type:** Text\n- **Loaded as a table:** yes (Enable load)\n- **Value:** `localhost`\n- **Tables (2):** Date, Waits\n');
-    const detail = app.element();
-    app.document.getElementById = id => (id === 'tableDetail' ? detail : null);
-    s.activeTable = 'Server name';
-    app.renderTableDetail();
-    has(detail.innerHTML, '<span class="source-type-badge other">other</span> <span style="font-family:var(--mono);color:var(--text-2)">Loaded Parameters</span>');
+    has(words(tablePage(app, 'Server name')), 'Filled from Loaded parameters');
   });
 }
 
-test("names, values and descriptions render as text; past 12 tables a parameter's chips fold away", async () => {
+test("names, values and descriptions render as text; past 12 tables a parameter's tables fold away", async () => {
   const tables = Array.from({ length: 14 }, (_, i) => [`T${String(i + 1).padStart(2, '0')}`, ['let', '    Source = Sql.Database(#"<b>Server</b>", "db")', 'in', '    Source']]);
   const app = await load(model([
     '/// <script>alert(1)</script>',
     "expression '<b>Server</b>' = \"<img src=x onerror=alert(1)>\" meta [IsParameterQuery=true, List={\"<i>a</i>\"}, Type=\"Text\", IsParameterQueryRequired=true]",
   ], tables));
   app.renderSources();
-  const html = app.App.els.sourcesContent.innerHTML.slice(app.App.els.sourcesContent.innerHTML.indexOf('>Parameters <'));
+  const html = app.App.els.sourcesContent.innerHTML.slice(app.App.els.sourcesContent.innerHTML.indexOf('>Parameters</h2>'));
   for (const bad of ['<b>Server', '<img src=x', '<script>', '<i>a']) hasNot(html, bad);
-  for (const good of ['&lt;b&gt;Server&lt;/b&gt;', '&lt;img src=x onerror=alert(1)&gt;', '&lt;script&gt;alert(1)&lt;/script&gt;', 'one of: &lt;i&gt;a&lt;/i&gt;']) has(html, good);
+  for (const good of ['&lt;b&gt;Server&lt;/b&gt;', '&lt;img src=x onerror=alert(1)&gt;', '&lt;script&gt;alert(1)&lt;/script&gt;', 'One of: &lt;i&gt;a&lt;/i&gt;']) has(html, good);
   const [before, after] = html.split('<details');
-  eq([(before.match(/class="chip"/g) || []).length, (after.match(/class="chip"/g) || []).length], [12, 2], 'chips shown, folded');
+  eq([(before.match(/data-table="/g) || []).length, (after.match(/data-table="/g) || []).length], [12, 2], 'tables shown, folded');
   has(after, 'and 2 more tables</summary>');
 });
 

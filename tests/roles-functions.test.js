@@ -1,13 +1,13 @@
-// Security roles, DAX functions and perspectives — shown, not only counted: roles in the Tables tab
-// under each table they filter, functions in the Measures tab, all three in the Overview, the
-// export and the header search. Shapes from RuiRomano/powerbi-agentic-apm-demo (roles, an indented
+// Security roles, DAX functions and perspectives — shown, not only counted: roles on the
+// page of each table they filter, functions in the Measures chapter, all three in the Summary, the
+// export and the look-up. Shapes from RuiRomano/powerbi-agentic-apm-demo (roles, an indented
 // function with a /// description and a lineageTag, a perspective) and FHaurum/FHSQLMonitor (fenced
 // functions).
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, tablePage, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
-const NAMES = ['App', 'processFiles', 'parseFunctions', 'parseTmslModel', 'renderTableDetail', 'renderMeasures',
+const NAMES = ['App', 'processFiles', 'parseFunctions', 'parseTmslModel', 'renderTables', 'renderMeasures',
   'renderOverview', 'buildMarkdownExport', 'applyExportPreset', 'runGlobalSearch'];
 
 const col = (name) => [`\tcolumn ${name}`, '\t\tdataType: string', `\t\tsourceColumn: ${name}`];
@@ -42,13 +42,6 @@ async function load(files) {
   await app.processFiles(fileList(files));
   return app;
 }
-function tableDetail(app, name) {
-  const detail = app.element();
-  app.document.getElementById = id => (id === 'tableDetail' ? detail : null);
-  app.App.state.activeTable = name;
-  app.renderTableDetail();
-  return detail.innerHTML;
-}
 
 test("a function's indented body stops at its lineageTag; its /// block is its description (demo's AddTax)", async () => {
   const app = await load(project());
@@ -60,40 +53,38 @@ test("a function's indented body stops at its lineageTag; its /// block is its d
   eq(functions, [{ name: 'F', dax: '() =>\n1', description: 'One.' }], 'model.bim');
 });
 
-test('the Tables tab shows the roles that filter a table, with their DAX', async () => {
+test('a table\'s page shows the roles that filter a table, with their DAX', async () => {
   const app = await load(project());
-  const store = tableDetail(app, 'Store');
-  has(store, 'filtered by 1 security role');
-  has(store, 'Row-level security');
-  has(store, '<div class="measure-name">West</div>');
+  const store = tablePage(app, 'Store');
+  has(words(store), 'Rows limited by West');
+  has(words(store), 'Who sees which rows People in the West role see only the rows where this is true:');
   has(store, 'VAR c = &quot;US&quot;\nRETURN [Country] = c');
-  has(tableDetail(app, 'Sales'), '[Region] == &quot;West&quot;');
-  has(tableDetail(app, 'Sales'), 'in perspective Sales');
-  hasNot(tableDetail(app, 'Budget'), 'Row-level security');   // no role filters it; Admin filters nothing
+  has(tablePage(app, 'Sales'), '[Region] == &quot;West&quot;');
+  has(words(tablePage(app, 'Sales')), 'In perspectives Sales');
+  hasNot(tablePage(app, 'Budget'), 'Who sees which rows');   // no role filters it; Admin filters nothing
 });
 
-test('the Measures tab lists the DAX functions after the measures, under the same filter', async () => {
+test('the Measures chapter lists the DAX functions after the measures, under the same filter', async () => {
   const app = await load(project());
   app.renderMeasures();
   let html = app.App.els.measuresContent.innerHTML;
-  has(html, '1 of 1 · 2 of 2 functions');
-  has(html, '<span class="table-name">DAX functions</span>');
+  has(html, '<h2>DAX functions</h2>');
   has(html, 'amount - sales amount\nReturns:');
   has(html, 'IF(side = &quot;Left&quot;, 1, 19)');
   app.App.state.measureFilter = 'addtax';   // the function, and the measure that calls it
   app.renderMeasures();
   html = app.App.els.measuresContent.innerHTML;
-  has(html, '1 of 1 · 1 of 2 functions');
+  has(html, '1 of 1 measure, 1 of 2 functions');
   hasNot(html, '_toggle');
 });
 
-test('the Overview lists roles (with what they filter), perspectives and functions', async () => {
+test('the Summary lists roles (with what they filter), perspectives and functions', async () => {
   const app = await load(project());
   app.renderOverview();
-  const html = app.App.els.overviewContent.innerHTML;
-  has(html, '<strong>Security roles (2):</strong> West <span style="color:var(--text-3)">(filters Sales, Store)</span>, Admin</span>');
-  has(html, '<strong>Perspectives (1):</strong> Sales <span style="color:var(--text-3)">(2 fields)</span>');
-  has(html, '<strong>DAX functions (2):</strong> AddTax, _toggle — listed in the Measures tab');
+  const text = words(app.App.els.overviewContent.innerHTML);
+  has(text, '2 Security roles West (limits the rows of Sales and Store), Admin.');
+  has(text, 'Perspectives Sales (2 fields)');
+  has(text, "DAX functions AddTax and _toggle. They're listed after the measures.");
 });
 
 test('the export: counts in the summary, then functions, roles and perspectives — each with its own toggle', async () => {
@@ -113,16 +104,16 @@ test('the export: counts in the summary, then functions, roles and perspectives 
   eq([o.roles, o.perspectives, o.functions], [false, false, true], 'measures preset');
 });
 
-test('the header search finds functions (by name or in their DAX) and roles', async () => {
+test('the look-up finds functions (by name or in their DAX) and roles', async () => {
   const app = await load(project());
   app.App.state.searchTerm = 'west';
   app.runGlobalSearch();
-  has(app.App.els.searchPanel.innerHTML, 'data-action="table" data-name="Sales"');
-  has(app.App.els.searchPanel.innerHTML, 'filters Sales');
+  has(app.App.els.searchPanel.innerHTML, 'data-view="security" data-hit="role:West"');
+  has(words(app.App.els.searchPanel.innerHTML), 'West Security role, limits the rows of Sales and Store');
   app.App.state.searchTerm = 'side';
   app.runGlobalSearch();
-  has(app.App.els.searchPanel.innerHTML, 'data-action="function" data-name="_toggle"');
-  has(app.App.els.searchPanel.innerHTML, 'function · in DAX');
+  has(app.App.els.searchPanel.innerHTML, 'data-view="measures" data-hit="function:_toggle"');
+  has(words(app.App.els.searchPanel.innerHTML), '_toggle DAX function, in its formula');
 });
 
 test('role, function and perspective names from the files render as text', async () => {
@@ -131,7 +122,7 @@ test('role, function and perspective names from the files render as text', async
   app.renderOverview();
   app.App.state.searchTerm = 'img';
   app.runGlobalSearch();
-  const views = { tables: tableDetail(app, 'Sales'), measures: app.App.els.measuresContent.innerHTML,
+  const views = { tables: tablePage(app, 'Sales'), measures: app.App.els.measuresContent.innerHTML,
     overview: app.App.els.overviewContent.innerHTML, search: app.App.els.searchPanel.innerHTML };
   for (const [view, html] of Object.entries(views)) {
     for (const bad of ['<img src=x', '<script>', '<b>P</b>']) if (html.includes(bad)) throw new Error(`${view}: unescaped ${bad}`);

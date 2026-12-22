@@ -4,10 +4,10 @@
 // Shapes: RuiRomano/powerbi-agentic-apm-demo (the KPI, the inactive Delivery Date relationship),
 // sql-bi/DaxTemplate and TabularEditor/SessionArchive (model.bim calendars), Microsoft's docs.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, tablePage, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
-const NAMES = ['App', 'processFiles', 'usageStatus', 'buildMarkdownExport', 'renderTableDetail', 'renderOverview', 'detectSource'];
+const NAMES = ['App', 'processFiles', 'usageStatus', 'buildMarkdownExport', 'renderTables', 'renderOverview', 'detectSource'];
 
 const SALES_M = ['let', '    Source = Sql.Database("sql.contoso.com", "SalesDb"),', '    Sales = Source{[Schema="dbo",Item="Sales"]}[Data]', 'in', '    Sales'];
 // Microsoft's recommended Power Query date table (the "Create a date table" example in the docs).
@@ -129,25 +129,20 @@ for (const [format, files] of [['TMDL', tmdl], ['TMSL', tmsl]]) {
   });
 }
 
-test('the Tables tab shows calendars and a measure\'s format string and KPI; names are escaped', async () => {
+test('a table\'s page shows calendars and a measure\'s format string and KPI; names are escaped', async () => {
   const files = { ...tmdl };
   files['P.SemanticModel/definition/tables/Date.tmdl'] = files['P.SemanticModel/definition/tables/Date.tmdl']
     .replace('\tcalendar Fiscal', "\tcalendar '<b>Fiscal</b>'");
   const app = await load(files);
-  const detail = app.element();
-  app.document.getElementById = id => (id === 'tableDetail' ? detail : null);
-  app.App.state.activeTable = 'Date';
-  app.renderTableDetail();
-  has(detail.innerHTML, '&lt;b&gt;Fiscal&lt;/b&gt;');
-  hasNot(detail.innerHTML, '<b>Fiscal');
-  has(detail.innerHTML, '<td>Year</td><td>Year <span style="color:var(--text-3)">(primary)</span></td>');
-  has(detail.innerHTML, '<td>Time-related</td><td>IsWorkingDay</td>');
-  has(detail.innerHTML, 'inactive</span>');   // the Delivery Date relationship
-  app.App.state.activeTable = 'Sales';
-  app.renderTableDetail();
-  has(detail.innerHTML, '<div class="measure-extra-label">Format string</div>');
-  has(detail.innerHTML, '<div class="measure-extra-label">KPI status</div>');
-  has(detail.innerHTML, 'IF([Margin] &gt; SUM(Sales[Target]), 1, -1)');
+  const date = tablePage(app, 'Date');
+  has(date, '&lt;b&gt;Fiscal&lt;/b&gt;');
+  hasNot(date, '<b>Fiscal');
+  has(words(date), 'Part of the calendar Columns Year Year (primary) Date Date (primary) Time-related IsWorkingDay');
+  has(words(date), 'Sales Date[Date] = Sales[Delivery Date] Inactive until a measure turns it on');
+  const sales = tablePage(app, 'Sales');
+  has(sales, '<p class="code-label">Format string</p>');
+  has(sales, '<p class="code-label">KPI status</p>');
+  has(sales, 'IF([Margin] &gt; SUM(Sales[Target]), 1, -1)');
 });
 
 test('the export: calendars, a measure\'s extra DAX, and whether each relationship is active', async () => {
@@ -160,13 +155,13 @@ test('the export: calendars, a measure\'s extra DAX, and whether each relationsh
   has(md, '| Sales[Order Date] | Date[Date] | single | yes |');
 });
 
-test('the Overview counts the sources the Sources tab shows — not the hidden auto date tables', async () => {
+test('the Summary counts the sources the Sources chapter shows — not the hidden auto date tables', async () => {
   const app = await load(tmdl);
   const s = app.App.state;
   eq(s.sources.length, 3, 'all sources, auto date tables included');
   app.renderOverview();
-  const tile = app.App.els.overviewContent.innerHTML.match(/Data Sources<\/div>\s*<div class="tile-value">(\d+)</);
-  eq([tile && tile[1], app.App.els.cSources.textContent], ['2', '2'], 'Overview tile, Sources badge');
+  has(words(app.App.els.overviewContent.innerHTML), 'What is inside 2 Sources ');
+  eq(app.App.els.cSources.textContent, '2', 'the count beside Sources');
   has(app.buildMarkdownExport({ summary: true }), '| Data sources | 2 |');
   has(app.buildMarkdownExport({ summary: true, includeHidden: true }), '| Data sources | 3 |');
 });

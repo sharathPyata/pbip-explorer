@@ -2,10 +2,10 @@
 // the shared expression they name), incremental refresh policies, aggregation mappings and column
 // settings — from TMDL and model.bim alike.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, tablePage, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
-const NAMES = ['App', 'processFiles', 'parseTable', 'parseTmslModel', 'renderTableDetail', 'buildMarkdownExport',
+const NAMES = ['App', 'processFiles', 'parseTable', 'parseTmslModel', 'renderTables', 'buildMarkdownExport',
   'tableSource', 'refreshPolicyText'];
 
 const DIRECT_LAKE = [
@@ -45,13 +45,6 @@ async function load(files) {
   await app.processFiles(fileList(files));
   return app;
 }
-function tableDetail(app, name) {
-  const detail = app.element();
-  app.document.getElementById = id => (id === 'tableDetail' ? detail : null);
-  app.App.state.activeTable = name;
-  app.renderTableDetail();
-  return detail.innerHTML;
-}
 const project = () => ({
   'P.SemanticModel/definition/model.tmdl': 'model Model\n\tculture: en-US\n',
   'P.SemanticModel/definition/expressions.tmdl': EXPRESSIONS,
@@ -68,11 +61,10 @@ test('a Direct Lake table: its entity partition, mode, and the source of the exp
     expressionSource: 'DatabaseQuery' }], 'partitions');
   const src = app.tableSource(t, app.App.state.expressions, app.App.state.tables);
   eq([src.type, src.name, src.viaExpression], ['onelake', 'OneLake', 'DatabaseQuery'], 'source');
-  const html = tableDetail(app, 'Sales');
-  has(html, 'Storage &amp; refresh');
-  has(html, 'entity: sales (dbo) <span style="color:var(--text-3)">via DatabaseQuery</span>');
-  has(html, '<span class="flag" title="dataCategory">City</span>');
-  has(html, '<span class="flag" title="fullTextIndexingBehavior">fullTextIndexing: full</span>');
+  const html = tablePage(app, 'Sales');
+  has(html, '<h3>Storage and refresh</h3>');
+  has(words(html), 'Sales Fabric table Read from OneLake (Direct Lake) entity: sales (dbo) through DatabaseQuery');
+  has(words(html), 'City Category: City Full text indexing behavior: full');
 });
 
 test('a table with several partitions lists each, and keeps the first as its source', async () => {
@@ -81,7 +73,10 @@ test('a table with several partitions lists each, and keeps the first as its sou
   eq(t.partitions.map(p => [p.name, p.kind, p.mode]), [['Orders-2024', 'm', 'import'], ['Orders-2025', 'm', 'directQuery']], 'partitions');
   eq(t.partitionSource, 'let\n    Source = Sql.Database("srv", "db")\nin\n    Source', 'first partition source');
   eq(t.partitions[1].source, 'Sql.Database("srv", "db")', 'second partition source');
-  has(tableDetail(app, 'Orders'), '2 partitions');
+  const text = words(tablePage(app, 'Orders'));
+  has(text, 'In 2 partitions');
+  has(text, 'Orders-2024 Power Query Imported Source = Sql.Database("srv", "db")');
+  has(text, 'Orders-2025 Power Query Read live from the source (DirectQuery) Sql.Database("srv", "db")');
 });
 
 test('an incremental refresh policy: its windows in words, and its M', async () => {
@@ -91,9 +86,9 @@ test('an incremental refresh policy: its windows in words, and its M', async () 
     [5, 'year', 10, 'day', 'hybrid'], 'policy');
   has(rp.sourceExpression, 'Table.SelectRows(Source, each [OrderDate] >= RangeStart');
   eq(app.refreshPolicyText(rp), 'keeps 5 years, refreshes the last 10 days, newest data in DirectQuery (hybrid)', 'words');
-  const html = tableDetail(app, 'Orders');
-  has(html, '<strong>Incremental refresh:</strong> keeps 5 years');
-  has(html, 'incremental refresh</div>');
+  const html = tablePage(app, 'Orders');
+  has(words(html), 'How it loads Imported A part at a time (incremental refresh)');
+  has(words(html), 'Refreshed a part at a time (incremental refresh): keeps 5 years, refreshes the last 10 days');
   hasNot(app.App.state.tables.find(x => x.name === 'Orders').columns.map(c => c.name).join(), 'refreshPolicy');
 });
 
@@ -102,9 +97,9 @@ test('aggregation columns name the detail they stand in for', async () => {
   const cols = app.App.state.tables.find(x => x.name === 'SalesAgg').columns;
   eq(cols.map(c => c.alternateOf), [{ summarization: 'sum', baseColumn: 'Sales.Amount', baseTable: '' },
     { summarization: 'count', baseColumn: '', baseTable: 'Sales' }], 'alternateOf');
-  const html = tableDetail(app, 'SalesAgg');
-  has(html, 'agg: sum of Sales.Amount');
-  has(html, 'agg: count of Sales');
+  const html = tablePage(app, 'SalesAgg');
+  has(html, 'Holds ready-made totals: sum of Sales.Amount');
+  has(html, 'Holds ready-made totals: count of Sales');
 });
 
 test('model.bim: partitions, refresh policy, aggregations and column settings to the same shapes', () => {

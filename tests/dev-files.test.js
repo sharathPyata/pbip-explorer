@@ -2,7 +2,7 @@
 // their .pbi settings give), the Copilot "prep data for AI" folder, unapplied Power Query changes and
 // the .platform file. Layout from Microsoft's "Power BI Desktop project semantic model folder" page.
 'use strict';
-const { loadApp, fileList, eq, has, hasNot, suite } = require('./harness');
+const { loadApp, fileList, words, eq, has, hasNot, suite } = require('./harness');
 const { tests, test } = suite();
 
 const NAMES = ['App', 'processFiles', 'renderOverview', 'buildMarkdownExport', 'renderExport', 'applyExportPreset', 'usageStatus'];
@@ -55,19 +55,19 @@ test("a project without them has none, and a DAX query's measures don't count as
   eq((await load(project())).usageStatus('Sales.Region'), 'unused', 'usage');
 });
 
-test('the Overview: the unapplied-changes warning, the Fabric item, and the Developer files section', async () => {
+test('the Summary: the unapplied-changes warning, the Fabric item, and the Developer files section', async () => {
   const app = await load(project());
   app.renderOverview();
-  const html = app.App.els.overviewContent.innerHTML;
-  has(html, '<strong>Unapplied Power Query changes:</strong>');
-  has(html, '<strong>Fabric item:</strong> Sales Model');
-  has(html, '<div class="section-title">Developer files</div>');
-  has(html, 'Saved DAX queries');
+  const html = app.App.els.overviewContent.innerHTML, text = words(html);
+  has(text, 'Power Query changes are waiting. Someone chose "Apply later" (.pbi/unappliedChanges.json)');
+  has(text, 'Fabric item Sales Model (SemanticModel, ID ');
+  has(html, '<h2>Developer files</h2>');
+  has(text, 'Saved DAX queries (2) Totals by region DEFINE MEASURE');
   has(html, '<summary>Totals by region</summary>');
-  has(html, 'TMDL scripts');
-  has(html, '<strong>Verified answers:</strong> 2');
-  has(html, '<strong>Example prompts:</strong> Sales by region · Top products');
-  has(html, 'Fiscal year starts in July.');
+  has(text, 'TMDL scripts (1) Script 1');
+  has(text, 'Verified answers 2');
+  has(text, 'Example prompts Sales by region Top products');
+  has(text, 'Fiscal year starts in July.');
 });
 
 test('the export: a Developer files section with its own toggle, left out of the schema preset', async () => {
