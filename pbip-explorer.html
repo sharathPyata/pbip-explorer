@@ -11,7 +11,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-pbip-explorer'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PBIP Explorer</title>
-<style>
+<style id="pageStyle">
 /* ── Embedded typography ─────────────────────────────────────────────────────
    Source Sans 3 and JetBrains Mono are embedded below as base64 WOFF2 rather
    than fetched from Google Fonts, so the page makes no network request at all
@@ -136,6 +136,10 @@ body {
   border: 1px solid rgba(255,255,255,0.2);
 }
 .project-name.empty { font-style: italic; color: rgba(255,255,255,0.55); }
+/* Only in a shared copy (see SHARED COPY in the script): nothing to load, so no buttons or drop screen for it. */
+.shared-note { display: none; font-size: 12px; color: rgba(255,255,255,0.85); white-space: nowrap; }
+.shared-copy .shared-note { display: block; }
+.shared-copy #loadBtn, .shared-copy #emptyState { display: none; }
 .spacer { flex: 1; }
 .search-box {
   position: relative;
@@ -1178,6 +1182,7 @@ a.usage-page:hover { text-decoration: underline; }
     <span>PBIP Explorer</span>
   </div>
   <div class="project-name empty" id="projectName">No project loaded</div>
+  <div class="shared-note" id="sharedNote">Shared copy</div>
   <label class="hidden-toggle" id="hiddenToggleWrap" style="display:none;align-items:center;gap:6px;font-size:12px;color:rgba(255,255,255,0.85);background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.2);padding:4px 10px;border-radius:5px;cursor:pointer;user-select:none">
     <input type="checkbox" id="hiddenToggle" style="margin:0;cursor:pointer">
     <span id="hiddenToggleLabel">Show hidden</span>
@@ -1247,6 +1252,9 @@ a.usage-page:hover { text-decoration: underline; }
 /* ═══════════════════════════════════════════════════════════════
    STATE
    ═══════════════════════════════════════════════════════════════ */
+/* App.state also goes into a shared copy (see SHARED COPY below), so what's kept in it is plain
+   data, Sets and Maps. A field that only says what's on screen is listed in SCREEN_STATE there; any
+   other is set by both loadProject and loadReportOnly, or a copy would carry the last project's. */
 const App = {
   state: {
     projectName: '',
@@ -4814,17 +4822,13 @@ async function loadReportOnly(byPath, report) {
   try {
     Object.assign(App.state, {
       projectName: report.name, modelFormat: '', projectReports: [report.name], liveReports: [], reportOnly: true, connection: report.link,
-      tables: [], expressions: {}, relationships: [], sources: [], modelAnnotations: {}, functions: [], roles: [], perspectives: [], cultures: [],
+      tables: [], expressions: {}, relationships: [], sources: [], modelAnnotations: {}, functions: [], roles: [], perspectives: [], cultures: [], devFiles: null,
     });
     const res = await parseReportFolder(byPath, report);
     Object.assign(App.state, { pages: res.pages, reportReferences: res.references, reportFieldRefs: res.fieldRefs, reportSites: res.sites || [], reportMeasures: res.reportMeasures, bookmarks: res.bookmarks, pageBookmark: {},
       reportSettings: res.settings ? [{ report: report.name, ...res.settings }] : [] });
     buildUsageIndex();
-    App.els.emptyState.classList.add('hidden');
-    App.els.projectName.textContent = report.name;
-    App.els.projectName.classList.remove('empty');
-    updateCounts();
-    renderAll();
+    showProject();
     const n = res.pages.length, v = res.pages.reduce((sum, p) => sum + p.visuals.length, 0);
     showToast(`Loaded report ${report.name}: ${n} page${n === 1 ? '' : 's'}, ${v} visual${v === 1 ? '' : 's'} — ${reportLinkText(report.link)}`, 'success');
   } catch (err) {
@@ -5007,6 +5011,7 @@ async function loadProject(byPath, project) {
   }
   App.state.pages = parsed.flatMap(res => res.pages);
   App.state.reportReferences = new Set(parsed.flatMap(res => [...res.references]));
+  App.state.reportFieldRefs = new Set();   // for a report without its model; don't keep an earlier one's
   App.state.reportSites = parsed.flatMap(res => res.sites || []);
   App.state.reportMeasures = parsed.flatMap(res => res.reportMeasures);
   App.state.bookmarks = parsed.flatMap(res => res.bookmarks);
@@ -5033,12 +5038,7 @@ async function loadProject(byPath, project) {
   await nextPaint();
   buildUsageIndex();
 
-  // Hide empty state, render
-  App.els.emptyState.classList.add('hidden');
-  App.els.projectName.textContent = projectName;
-  App.els.projectName.classList.remove('empty');
-  updateCounts();
-  renderAll();
+  showProject();
   showToast(`Loaded ${tables.length} tables, ${countAllMeasures()} measures, ${App.state.relationships.length} relationships`, 'success');
 
   } catch (err) {
@@ -5048,6 +5048,15 @@ async function loadProject(byPath, project) {
   } finally {
     hideLoading();
   }
+}
+
+/* Put the project now in App.state on screen. */
+function showProject() {
+  App.els.emptyState.classList.add('hidden');
+  App.els.projectName.textContent = App.state.projectName;
+  App.els.projectName.classList.remove('empty');
+  updateCounts();
+  renderAll();
 }
 
 function countAllMeasures() {
@@ -5159,6 +5168,10 @@ function skippedFilesText(skipped) {
 
 async function handleDrop(e) {
   e.preventDefault();
+  if (App.sharedCopy) {
+    showToast(`This is a shared copy of ${App.state.projectName}. To open another project, use PBIP Explorer itself.`, 'warn', 6000);
+    return;
+  }
   App.els.emptyState.classList.remove('drag-over');
   const items = e.dataTransfer.items;
   let files = [];
@@ -7382,7 +7395,7 @@ function renderNotes() {
       <li><strong>Custom visuals</strong> — <code>publicCustomVisuals</code> (AppSource), <code>organizationCustomVisuals</code>, and private visuals under the report's <code>CustomVisuals/</code> folder. Microsoft's docs show <code>themeCollection</code> and the <code>CustomVisuals/</code> folder; the two list properties are read as Desktop writes them.</li>
     </ul>
 
-    <h2>12. Export (Markdown) tab</h2>
+    <h2>12. Export tab — Markdown</h2>
     <p>Generates a single Markdown document describing the whole model + report, for pasting into an AI chat, sharing, or quick copy (e.g. grab every measure at once).</p>
     <ul>
       <li><strong>Section toggles</strong> — Summary, Data sources, Parameters, Tables &amp; columns, Measures (DAX), DAX functions, Calc groups, Relationships, Security roles, Perspectives, Report pages, Unused. <em>Measures only</em> takes the functions along; <em>Schema only</em> takes roles and perspectives. Parameters, like data sources, are in neither.</li>
@@ -7394,7 +7407,17 @@ function renderNotes() {
       <li><strong>Bookmarks per page</strong> — a table of the page's bookmarks (ID, folder, "all visuals" or <em>N selected visuals</em>, which of Data, Display and Current page it has on; a bookmark with Current page off is listed on every page it captured state for, marked with the page it was made on), then a matrix: one column per bookmark, a <em>Default</em> column, and a row for each visual or group some bookmark leaves differently from its default. Cells: <code>shown</code>, <code>hidden</code>, <code>via group</code> (an enclosing group ends up hidden — how panel bookmarks usually work), or <code>—</code> (the bookmark doesn't touch it: it doesn't capture display, the visual is outside its selected visuals, or the visual was added after it was made). Past six bookmarks the page gets one line per bookmark instead (shows / hides / hidden via group). Bookmarks whose page no longer exists are listed at the end. The Pages tab previews any bookmark on a page, as the page looks once it applies to the page as saved: a visual it leaves alone — on a "selected visuals" bookmark, every visual outside the selection — shows its saved state, marked <em>unchanged</em>, and a group the bookmark shows or hides takes its members along, selected or not. Faded rows end up hidden. (FHSQLMonitor's 70 filter-panel bookmarks select only the panel; the 939 visual rows they leave alone stay on screen.)</li>
     </ul>
 
-    <h2>13. Known limitations / TODO</h2>
+    <h2>13. Export tab — share as one HTML file</h2>
+    <p><strong>Download .html</strong> saves <code>&lt;projectName&gt;.html</code>: this page with the loaded project inside it, for someone who doesn't have the project files. It opens from disk with nothing to load and no network.</p>
+    <ul>
+      <li><strong>What's in it</strong> — the page's own style, markup and scripts, and <code>App.state</code> as JSON in a data block (<code>packProject()</code>, <code>sharedCopyHtml()</code>). That's everything the tabs show, hidden tables included: SQL, M code, server names, DAX, security role members, data typed into tables. The project's files themselves aren't in it, nor is anything the page didn't read from them. All of it is readable by whoever has the file.</li>
+      <li><strong>What it opens as</strong> — <code>init()</code> finds the block and <code>openSharedCopy()</code> puts it back into <code>App.state</code>, so every tab, the search, the Markdown export and the inline-data viewer work as they do here. It starts on the Overview, says <em>Shared copy</em> with the day it was saved, and can't load another project.</li>
+      <li><strong>It doesn't update.</strong> A copy keeps the project, and this page, as they were when it was saved.</li>
+      <li><strong>Same protection</strong> — the Content-Security-Policy goes along. The block is data, never run, and every <code>&lt;</code> in it is written as <code>\\u003c</code>, so no name or description can end it early.</li>
+      <li><strong>For whoever edits this file:</strong> keep <code>App.state</code> to plain data, Sets and Maps, list a field that's only about the screen in <code>SCREEN_STATE</code>, and add any new tag in <code>&lt;head&gt;</code> to <code>sharedCopyHtml()</code>.</li>
+    </ul>
+
+    <h2>14. Known limitations / TODO</h2>
     <ul>
       <li><strong>Function definitions in M</strong> (<code>let f = (x) => ...</code>) — not traced as a source. A table that calls a custom function won't be classified.</li>
       <li><strong>Parameters / variables</strong> as SQL — if the SQL is built at runtime via <code>"SELECT * FROM " &amp; TableNameParam</code>, only the literal pieces are extracted.</li>
@@ -7402,7 +7425,7 @@ function renderNotes() {
       <li><strong>Bookmarks</strong> — a cell is what applying the bookmark does, read from the file; "—" means it leaves the visual in whatever state it's in, which PBIP can't tell you (it depends on what was clicked before). The Pages tab's preview assumes the page as saved, so it shows the saved state there instead. Filter state a bookmark captures is used for field references but not shown. A theme's name and data colors are read, not the rest of its formatting.</li>
     </ul>
 
-    <h2>14. Is it offline-safe?</h2>
+    <h2>15. Is it offline-safe?</h2>
     <ul>
       <li><strong>D3 v7 is embedded inline</strong> in the file (~280 KB inside a <code>&lt;script&gt;</code> block at the top) — no CDN call needed at runtime.</li>
       <li><strong>Both webfonts are embedded inline</strong> as base64 WOFF2 (~174 KB total: the variable builds of Source Sans 3 and JetBrains Mono, latin + latin-ext). Nothing is fetched from Google Fonts, so the page makes <em>zero</em> network requests while still rendering in its intended typography. Glyphs outside those ranges fall back per-glyph to the platform face.</li>
@@ -7412,7 +7435,7 @@ function renderNotes() {
       <li>The file is therefore network-free as shipped: open it from a USB stick, an email attachment, or an air-gapped machine and it behaves identically.</li>
     </ul>
 
-    <h2>15. How to extend</h2>
+    <h2>16. How to extend</h2>
     <ol>
       <li><strong>Add a new connector:</strong> add a pattern to the <code>patterns</code> array in <code>fromM</code>, plus a badge color in the CSS <code>.source-type-badge.&lt;type&gt;</code> rule.</li>
       <li><strong>Add a new M escape:</strong> extend <code>unescapeM()</code> — the dispatch is a simple if/else on the code name.</li>
@@ -8671,6 +8694,7 @@ function renderExport() {
     </label>`;
 
   c.innerHTML = `
+    ${shareCardHtml()}
     <div style="color:var(--text-2);font-size:13px;margin-bottom:14px;line-height:1.55">
       A single Markdown document describing the whole ${reportOnly ? 'report (its model isn\'t in this project)' : 'model'}. Use it as an <strong>AI prompt</strong>,
       a quick reference, or to <strong>copy all measures</strong> or <strong>all SQL queries</strong> at once. Toggle sections below, then copy or download.
@@ -8731,15 +8755,22 @@ function renderExport() {
 
   // Download
   const dlBtn = document.getElementById('exportDownloadBtn');
-  if (dlBtn) dlBtn.onclick = () => {
-    const safe = (App.state.projectName || 'pbip-model').replace(/[^\w.-]+/g, '_');
-    const blob = new Blob([md], { type: 'text/markdown' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = `${safe}.md`;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
+  if (dlBtn) dlBtn.onclick = () => saveFile('md', 'text/markdown', md);
+
+  const shareBtn = document.getElementById('shareDownloadBtn');
+  if (shareBtn) shareBtn.onclick = downloadSharedCopy;
+}
+
+/* Save `text` as a file named after the project; returns its name and size in bytes. */
+function saveFile(ext, type, text) {
+  const name = `${(App.state.projectName || 'pbip-model').replace(/[^\w.-]+/g, '_')}.${ext}`;
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { name, size: blob.size };
 }
 
 function applyExportPreset(name) {
@@ -8761,14 +8792,139 @@ function applyExportPreset(name) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
+   SHARED COPY — the loaded project as one HTML file
+   ═══════════════════════════════════════════════════════════════
+   The Export tab's "Download .html" saves this page with the project inside it, for someone who
+   doesn't have the project's files: the page's own style, markup and scripts, and App.state as JSON
+   in a data block ahead of the app script. On opening, init() finds the block, puts it back into
+   App.state and shows the project. So a copy has every tab as this version of the page draws it,
+   and holds what the page read from the project, not the files themselves. */
+
+/* What's on screen, not the project: a copy opens with these as a fresh page has them. */
+const SCREEN_STATE = ['activeView', 'activeTable', 'activePage', 'activeNode', 'pageBookmark', 'pagesSearch', 'pagesHideUnbound',
+  'measureFilter', 'usageOpen', 'unusedFilter', 'unusedIncludeStructural', 'searchTerm', 'showHidden', 'exportOpts'];
+
+/* JSON has no Set or Map, so they're written as { $set: […] } and { $map: […] }. A project can hold
+   any name, so a key of its own that starts with $ gets one more, taken off again on reading.
+   Every < is written as \u003c: a description holding a closing script tag can't end the block. */
+function packProject(state, savedAt) {
+  const project = Object.fromEntries(Object.entries(state).filter(([k]) => !SCREEN_STATE.includes(k)));
+  return JSON.stringify({ savedAt, project }, (key, v) => {
+    if (v instanceof Set) return { $set: [...v] };
+    if (v instanceof Map) return { $map: [...v] };
+    if (!v || typeof v !== 'object' || Array.isArray(v) || !Object.keys(v).some(k => k[0] === '$')) return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k[0] === '$' ? `$${k}` : k, x]));
+  }).replace(/</g, '\\u003c');
+}
+function unpackProject(json) {
+  return JSON.parse(json, (key, v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v) || !Object.keys(v).some(k => k[0] === '$')) return v;
+    if (Array.isArray(v.$set)) return new Set(v.$set);
+    if (Array.isArray(v.$map)) return new Map(v.$map);
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k[0] === '$' ? k.slice(1) : k, x]));
+  });
+}
+
+/* The page's own parts, picked out one by one: a browser extension adds its own styles and scripts
+   to a page (a dark-mode one would leave the copy half dark). App.pageMarkup is the body as init()
+   found it, before any project was drawn in it. */
+function pageParts() {
+  const meta = sel => document.querySelector(sel).content;
+  const policy = meta('meta[http-equiv="Content-Security-Policy"]');
+  const nonce = policy.match(/'nonce-([^']+)'/)[1];
+  return {
+    policy, nonce, viewport: meta('meta[name="viewport"]'),
+    style: document.getElementById('pageStyle').textContent,
+    markup: App.pageMarkup,
+    scripts: Array.from(document.querySelectorAll('script')).filter(s => s.nonce === nonce).map(s => s.textContent),
+  };
+}
+
+/* The copy's HTML. The app script stays last: it reads the data block as soon as it runs. */
+function sharedCopyHtml(parts, state, savedAt) {
+  const element = (name, attrs, text) => `<${name}${Object.entries(attrs).map(([k, v]) => ` ${k}="${esc(v)}"`).join('')}>${text}</${name}>`;
+  const scripts = parts.scripts.map(code => element('script', { nonce: parts.nonce }, code));
+  scripts.splice(-1, 0, element('script', { type: 'application/json', id: 'sharedProject' }, packProject(state, savedAt)));
+  return `<!DOCTYPE html>
+<html lang="en" class="shared-copy">
+<head>
+<meta charset="UTF-8">
+<!-- A shared copy, saved from PBIP Explorer: the page itself, with one project's details in the sharedProject block. -->
+<meta http-equiv="Content-Security-Policy" content="${esc(parts.policy)}">
+<meta name="viewport" content="${esc(parts.viewport)}">
+${element('title', {}, `${esc(state.projectName)} · PBIP Explorer`)}
+${element('style', { id: 'pageStyle' }, parts.style)}
+</head>
+<body>
+${parts.markup}
+${scripts.join('\n')}
+</body>
+</html>
+`;
+}
+
+/* The Export tab's card. It says what a copy gives away, since the reader may be outside the team. */
+function shareCardHtml() {
+  if (App.sharedCopy) return '';
+  const s = App.state;
+  const members = (s.roles || []).reduce((n, r) => n + (r.members || []).length, 0);
+  const holds = s.reportOnly
+    ? 'every page, visual and bookmark, the report\'s own measures, and the workspace and model it connects to'
+    : `SQL queries and M code, server and database names, DAX, hidden tables${members ? `, the ${members === 1 ? 'member' : `${members} members`} of its security roles` : ''}, and data typed into tables`;
+  return `
+    <div class="card" style="margin-bottom:22px">
+      <div class="card-header"><div class="card-title">Share as one HTML file</div></div>
+      <div class="card-body">
+        <p>This page with the project already loaded, for someone who doesn't have the project files. It opens in a browser, offline, with every tab and the search working.</p>
+        <p class="notice-warn" style="margin-top:8px"><strong>Whoever gets the file can read everything in it:</strong> ${holds}.${s.reportOnly ? '' : ' If a password or key is written in the M code, it\'s in there too.'}</p>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
+          <button class="btn" id="shareDownloadBtn">⬇ Download .html</button>
+          <span id="shareStatus" style="font-family:var(--mono);font-size:12px;color:var(--green-dark)"></span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function downloadSharedCopy() {
+  try {
+    const { name, size } = saveFile('html', 'text/html', sharedCopyHtml(pageParts(), App.state, new Date().toISOString()));
+    const status = document.getElementById('shareStatus');
+    if (status) status.textContent = `✓ ${name} (${(size / 1048576).toFixed(1)} MB)`;
+  } catch (err) {
+    console.error('Failed to save the shared copy:', err);
+    showToast('Failed to save the file: ' + (err && err.message ? err.message : err), 'error');
+  }
+}
+
+/* In a shared copy, show the project it carries. */
+function openSharedCopy(json) {
+  App.sharedCopy = true;
+  try {
+    const { savedAt, project } = unpackProject(json);
+    Object.assign(App.state, project);
+    const day = new Date(savedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    App.els.sharedNote.textContent = `Shared copy · ${day}`;
+    App.els.sharedNote.title = `The project as it was on ${day}. Later changes to it aren't in this file.`;
+    showProject();
+  } catch (err) {
+    console.error('Failed to open the shared copy:', err);
+    showToast('This shared copy is damaged and can\'t be opened. Ask for it to be sent again.', 'error', 60000);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
    INIT
    ═══════════════════════════════════════════════════════════════ */
 function init() {
+  const shared = document.getElementById('sharedProject');
+  // For a shared copy, before anything below changes the page.
+  if (!shared) App.pageMarkup = Array.from(document.body.children).filter(el => el.tagName !== 'SCRIPT').map(el => el.outerHTML).join('\n');
   App.els.emptyState = document.getElementById('emptyState');
   App.els.loadingOverlay = document.getElementById('loadingOverlay');
   App.els.loadingText = document.getElementById('loadingText');
   App.els.projectPicker = document.getElementById('projectPicker');
   App.els.projectName = document.getElementById('projectName');
+  App.els.sharedNote = document.getElementById('sharedNote');
   App.els.folderInput = document.getElementById('folderInput');
   App.els.loadBtn = document.getElementById('loadBtn');
   App.els.loadBtn2 = document.getElementById('loadBtn2');
@@ -8856,6 +9012,8 @@ function init() {
       App.els.globalSearch.blur();
     }
   });
+
+  if (shared) openSharedCopy(shared.textContent);
 }
 
 init();
